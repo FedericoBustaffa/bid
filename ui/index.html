@@ -35,6 +35,17 @@
       </header>
       <div id="stage">
       <div id="scroll"><div id="messages" aria-live="polite"></div></div>
+      <aside id="visual" aria-label="Visual" hidden>
+        <header>
+          <strong id="visual-title"></strong>
+          <button id="visual-restart">Restart</button>
+          <button id="visual-save" title="Save in the downloads folder">Save</button>
+          <button id="visual-wide" title="Use the whole window">Resize</button>
+          <button id="visual-close">Close</button>
+        </header>
+        <div id="visual-box"></div>
+        <p id="visual-note" class="hint"></p>
+      </aside>
       <section id="lesson-map" aria-label="Map of this lesson" hidden>
         <header><strong id="lesson-map-title"></strong><span id="lesson-map-note"></span><button id="lesson-map-close">Close</button></header>
         <div id="lesson-map-box"></div>

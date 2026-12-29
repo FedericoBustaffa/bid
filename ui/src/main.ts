@@ -4,6 +4,7 @@ import { closeKnowledge, onOpenSession, onStudy, openKnowledge, refreshKnowledge
 import { exercisePanel, type Exercise } from "./exercise";
 import { MapView, type Topic } from "./map";
 import { drawMath } from "./math";
+import { closeVisual, showVisual, tryOut, visualShown, type Visual } from "./visual";
 
 interface Summary { id: string; title: string; updated: number; kind: "chat" | "lesson" | "review" | "exam" }
 type Place = "course" | "vault"
@@ -11,14 +12,14 @@ interface PageRef { file: string; page: number }
 interface FolderState { folder: string; files: number; error: string | null }
 interface Progress { reached: number; total: number; finished: boolean }
 interface Recorded { html: string; entries: string[]; undone: boolean }
-interface Shown { role: "user" | "assistant"; html: string; provider: Provider | null; model: string | null; effort: string | null; cost: number | null; tokens: number | null; incomplete: string | null; lesson: string | null; note: string | null; files: string[]; exam: Progress | null; exercise: Exercise | null; records: Recorded[]; pages: PageRef[] }
+interface Shown { role: "user" | "assistant"; html: string; provider: Provider | null; model: string | null; effort: string | null; cost: number | null; tokens: number | null; incomplete: string | null; lesson: string | null; note: string | null; files: string[]; exam: Progress | null; exercise: Exercise | null; visuals: Visual[]; records: Recorded[]; pages: PageRef[] }
 type Provider = "openrouter" | "google";
 interface Choice { provider: Provider; model: string; effort?: string | null }
 interface Model { provider: Provider; id: string; name: string; price: [number, number] | null; efforts: string[]; default_effort: string | null; tools: boolean; vision: boolean }
 interface KeyState { provider: Provider; name: string; saved: boolean; variable: string | null; error: string | null }
 interface Start { sessions: Summary[]; choice: Choice; keys: KeyState[]; repository: string | null }
 interface SyncState { running: boolean; error: string | null; received: boolean }
-type Update = { kind: "started"; session: string; messages: Shown[] } | { kind: "text"; html: string };
+type Update = { kind: "started"; session: string; messages: Shown[] } | { kind: "text"; html: string } | { kind: "try"; visual: Visual };
 interface Outcome { messages: Shown[]; error: string | null }
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -62,6 +63,7 @@ function draw() {
     ...chat.messages.map((m, i) => {
       const node = element("article", m.role);
       node.append(body(m.html));
+      if (m.visuals.length) node.append(visualList(m.visuals));
       if (m.pages.length) node.append(pageList(m.pages));
       if (m.records.length) node.append(recordList(m.records));
       if (m.role === "assistant") {
@@ -121,6 +123,25 @@ function drawState() {
   $("error").textContent = chat.error ?? "";
   $("error").hidden = !chat.error;
   for (const item of $("sessions").querySelectorAll("li")) item.toggleAttribute("data-open", item.dataset.id === chat.id);
+}
+
+/** A button for each visual of a reply. */
+function visualList(visuals: Visual[]) {
+  const line = element("div", "visuals");
+  for (const visual of visuals) {
+    const button = element("button", "", visual.title || "Visual");
+    button.title = "Show in the panel";
+    button.dataset.visual = visual.id;
+    button.setAttribute("aria-pressed", String(visual.id === visualShown()));
+    button.onclick = () => openVisual(visual);
+    line.append(button);
+  }
+  return line;
+}
+
+function openVisual(visual: Visual) {
+  showVisual(visual);
+  for (const button of list.querySelectorAll<HTMLElement>("[data-visual]")) button.setAttribute("aria-pressed", String(button.dataset.visual === visual.id));
 }
 
 /** The course pages a reply is based on, one button per page. */
@@ -243,6 +264,7 @@ async function refreshSessions() {
 
 async function open(id: string) {
   closeKnowledge();
+  if (id !== chat.id) closeVisual();
   const running = busy.get(id);
   if (running) {
     chat = running;
@@ -281,6 +303,11 @@ async function send(message: string | null, code: string | null = null) {
   const updates = new Channel<Update>();
   updates.onmessage = (update) => {
     if (target.live === null) return; // finished already
+    if (update.kind === "try") {
+      const { visual } = update;
+      tryOut(visual).then((trial) => invoke("visual_tried", { visual: visual.id, trial })).catch(fail);
+      return;
+    }
     if (update.kind === "started") {
       started = true;
       target.id = update.session;
@@ -298,7 +325,7 @@ async function send(message: string | null, code: string | null = null) {
     outcome = await invoke<Outcome>("send", {
       session: target.id,
       choice: target.choice,
-      ask: { message, code, lesson: target.lesson, note: target.note, exam: target.exam, files: target.files, vision: currentModel()?.vision ?? false },
+      ask: { message, code, lesson: target.lesson, note: target.note, exam: target.exam, files: target.files, vision: currentModel()?.vision ?? false, tools: currentModel()?.tools ?? false },
       updates,
     });
   } catch (e) {
@@ -316,6 +343,9 @@ async function send(message: string | null, code: string | null = null) {
     // Nothing was saved, so give the text back.
     if (!outcome && !started && message !== null && !input.value) setInput(message);
     draw();
+    // Only a new one opens by itself: when a chat is opened again, its buttons do.
+    const visual = outcome?.messages.at(-1)?.visuals.at(-1);
+    if (visual) openVisual(visual);
     if (follow) toBottom();
   }
   refreshSessions().catch(fail);
@@ -530,6 +560,7 @@ window.addEventListener("focus", () => { if (Date.now() - lastSync > 60_000) syn
 $("knowledge-open").onclick = () => openKnowledge();
 function begin(lesson: string | null, text = "", note: string | null = null, exam = false) {
   closeKnowledge();
+  closeVisual();
   $("lesson-map").hidden = true;
   chat = blank(lesson, note, exam);
   draw();

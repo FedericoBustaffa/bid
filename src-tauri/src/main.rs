@@ -13,13 +13,14 @@ use bid_core::{
     render::{is_safe_url, render, Mode},
     session::{self, Message, Recorded, Role, Store, Summary},
     sync::Sync,
+    visual::{self, Easel, Trial, Visual},
 };
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     fmt::Display,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{mpsc, Mutex},
     time::{Duration, Instant},
 };
 use tauri::{ipc::Channel, AppHandle, Emitter, Manager, State};
@@ -29,6 +30,8 @@ use uuid::Uuid;
 
 /// How often a reply is redrawn while it arrives.
 const REDRAW: Duration = Duration::from_millis(50);
+/// How long the window may take to try out a visual, a little more than it gives itself.
+const TRIAL: Duration = Duration::from_secs(10);
 
 struct App {
     data: PathBuf,
@@ -41,6 +44,8 @@ struct App {
     sync: Sync,
     settings: Mutex<Settings>,
     running: Mutex<HashMap<Uuid, CancellationToken>>,
+    /// Visuals being tried out in the window.
+    trials: Mutex<HashMap<Uuid, mpsc::Sender<Trial>>>,
 }
 
 #[derive(Serialize)]
@@ -88,6 +93,7 @@ struct Shown {
     exam: Option<Progress>,
     /// The exercise to work on, only on the last message.
     exercise: Option<coding::Shown>,
+    visuals: Vec<Visual>,
     records: Vec<ShownRecord>,
     pages: Vec<PageRef>,
 }
@@ -105,6 +111,8 @@ struct ShownRecord {
 enum Update {
     Started { session: Uuid, messages: Vec<Shown> },
     Text { html: String },
+    /// Asks the window to try a visual out, and call `visual_tried`.
+    Try { visual: Visual },
 }
 
 #[derive(Serialize)]
@@ -143,6 +151,7 @@ fn show(app: &App, messages: &[Message]) -> Result<Vec<Shown>, String> {
             files: m.files.clone(),
             exam: m.exam.as_ref().map(Exam::progress),
             exercise: exercise.as_ref().filter(|_| last.is_some_and(|l| l.id == m.id)).map(Exercise::shown),
+            visuals: m.visuals.clone(),
             records: if secret { Vec::new() } else { m.records.iter().map(record).collect() },
             pages: m.pages.clone(),
         })
@@ -500,6 +509,35 @@ async fn run_code(app: State<'_, App>, session: Uuid, code: String) -> Result<Re
     tauri::async_runtime::spawn_blocking(move || exercise.check(&code, false)).await.map_err(text)?
 }
 
+#[tauri::command]
+fn visual_tried(app: State<'_, App>, visual: Uuid, trial: Trial) {
+    if let Some(waiting) = app.trials.lock().unwrap().remove(&visual) {
+        let _ = waiting.send(trial);
+    }
+}
+
+/// Saves a visual in the downloads folder, never over another file.
+#[tauri::command]
+async fn save_visual(handle: AppHandle, title: String, content: String, kind: String) -> Result<String, String> {
+    if !["svg", "html"].contains(&kind.as_str()) {
+        return Err("This can't be saved.".into());
+    }
+    let folder = match debug_var("BID_DATA_DIR") {
+        Some(dir) => PathBuf::from(dir),
+        None => handle.path().download_dir().map_err(text)?,
+    };
+    let name = Some(import::slug(&title)).filter(|n| !n.is_empty()).unwrap_or("visual".into());
+    for n in 1..1000 {
+        let path = folder.join(if n == 1 { format!("{name}.{kind}") } else { format!("{name}-{n}.{kind}") });
+        match std::fs::File::create_new(&path) {
+            Ok(mut file) => return std::io::Write::write_all(&mut file, content.as_bytes()).map(|_| path.display().to_string()).map_err(text),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        }
+    }
+    Err("There are too many files with this name.".into())
+}
+
 /// What to send, and what kind of session it is for when that is new.
 #[derive(Deserialize)]
 struct Ask {
@@ -514,8 +552,9 @@ struct Ask {
     exam: bool,
     /// The course files linked to the session.
     files: Vec<String>,
-    /// Whether the model can look at pictures.
+    /// Whether the model can look at pictures, and use tools.
     vision: bool,
+    tools: bool,
 }
 
 #[tauri::command]
@@ -552,7 +591,7 @@ async fn reply(
     Settings { provider, model, effort }: Settings,
     session: Uuid,
     new: bool,
-    Ask { message, code, lesson, note, exam, files, vision }: Ask,
+    Ask { message, code, lesson, note, exam, files, vision, tools: can_use_tools }: Ask,
     cancel: &CancellationToken,
     updates: &Channel<Update>,
 ) -> Result<Outcome, String> {
@@ -636,13 +675,26 @@ async fn reply(
     if let (Some(path), Some(text)) = (&note, &note_text) {
         rules = format!("{rules}\n\n{}", notes::context(path, text));
     }
+    let last_visual = history.iter().rev().find_map(|m| m.visuals.last().cloned());
+    let mut easel = Easel::new(last_visual, |visual: &Visual| {
+        let (tell, hear) = mpsc::channel();
+        app.trials.lock().unwrap().insert(visual.id, tell);
+        let trial = updates.send(Update::Try { visual: visual.clone() }).ok().and_then(|_| hear.recv_timeout(TRIAL).ok());
+        app.trials.lock().unwrap().remove(&visual.id);
+        trial
+    });
+    // Lessons, exams and reviews need tools anyway. Chats go on without them.
+    if can_use_tools || !tools.is_empty() {
+        tools.extend(Easel::tools());
+        rules = format!("{rules}\n\n{}", easel.context());
+    }
     let _ = updates.send(Update::Started { session, messages: show(app, &history)? });
 
     let mut drawn: Option<Instant> = None;
     let has_tools = !tools.is_empty();
     let list = tools.into();
     let mut run = |name: &str, arguments: &str| {
-        if let Some(result) = reading.run(name, arguments) {
+        if let Some(result) = reading.run(name, arguments).or_else(|| easel.run(name, arguments)) {
             return result;
         }
         match (&mut examiner, &mut lesson) {
@@ -683,6 +735,7 @@ async fn reply(
     if workshop.new {
         message.exercise = workshop.exercise;
     }
+    message.visuals = easel.made;
     message.note = note;
     message.files = files;
     message.pages = reading.pages.clone();
@@ -698,6 +751,10 @@ async fn reply(
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .register_uri_scheme_protocol(visual::SCHEME, |_, _| {
+            let page = tauri::http::Response::builder().header("content-type", "text/html; charset=utf-8").header("content-security-policy", visual::FRAME_POLICY);
+            page.body(visual::FRAME.as_bytes()).expect("a valid answer")
+        })
         .setup(|app| {
             let (data, local, cache) = match debug_var("BID_DATA_DIR") {
                 Some(dir) => (PathBuf::from(&dir).join("data"), PathBuf::from(&dir).join("local"), PathBuf::from(dir).join("cache")),
@@ -716,6 +773,7 @@ fn main() {
                 sync: Sync::new(&data),
                 settings: Mutex::new(Settings::load(&data)?),
                 running: Mutex::default(),
+                trials: Mutex::default(),
                 data,
                 local,
                 cache,
@@ -723,7 +781,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            start, sync_now, set_repository, current_choice, sessions, open_session, models, set_choice, set_key, open_link, stop, send, run_code,
+            start, sync_now, set_repository, current_choice, sessions, open_session, models, set_choice, set_key, open_link, stop, send, run_code, visual_tried, save_visual,
             knowledge, sheet, correct, undo, import_learning, lesson_map, folder_state, set_folder, find_files, page_picture
         ])
         .run(tauri::generate_context!())

@@ -120,8 +120,13 @@ bid-data/
 ## 6. Features
 
 - **Math:** parsed as math and rendered with KaTeX. No visible dollar signs.
-- **Visuals** (proposed): SVG, animations and interactive demos as code in one
-  sandboxed panel. No generated video.
+- **Visuals** (built): in any session the tutor can write a figure, an animation or an
+  interactive demo, as SVG or HTML, shown in a panel next to the chat. No generated video.
+  The app first tries it out unseen, moves its sliders and presses its buttons, and sends
+  errors, cut off or overlapping labels back to the tutor. That finds broken visuals, not
+  wrong ones. Its code runs in a sealed frame: it can't reach the app, files or the network,
+  and loops that never end are stopped. The code is saved with the session, and synced. Save
+  writes a still figure as SVG, anything else as HTML, in the downloads folder.
 - **Code** (built): in lessons and exams the tutor can set an exercise, and a small Python
   editor opens below its reply. The app runs the tutor's solution to get the expected
   results, then counts the tests the student's code passes, some of them hidden. All code,
@@ -145,6 +150,17 @@ bid-data/
 - **Handwriting:** a companion that works only when paired with a session.
   - Photo: send and keep nothing on the phone.
   - Tablet: plain A4 canvas with a send button and palm rejection.
+  - Devices (agreed): an Android tablet with its pen, an Android phone.
+  - Network (agreed): only devices on the same network, on any Wi-Fi, never through the
+    internet. Other people share some of those networks, so it listens only while paired,
+    needs the pairing code, and is encrypted. Where the Wi-Fi keeps devices apart, as
+    universities often do, a hotspot replaces it.
+  - Gestures (agreed): only the pen writes, one finger moves the page, two zoom, with empty
+    space around the page. Touches are ignored while the pen is near.
+  - Ink (tested with `prototypes/ink`): in the tablet's browser a plain canvas feels smooth,
+    about 3 ms of delay before the screen. Faster canvases and predicted ink felt the same.
+  - Proposed: that page inside a small Android app that knows the computer from the pairing
+    code, because a browser warns about the computer's own certificate.
 - **Providers:** OpenRouter and Google (built), other API keys later. Each chat keeps
   the provider, model and thinking level of its last reply and can switch at any time; new chats
   start with the last model picked. Subscriptions where allowed;
@@ -163,7 +179,7 @@ bid-data/
    2026-12-29)
 3. Teach mode and note review. (built 2026-12-29)
 4. Practice mode with the code editor and tests. (built 2026-12-29)
-5. Visual panel.
+5. Visual panel. (built 2026-12-29)
 6. Handwriting companion, after an early latency prototype.
 
 The `Learning/` folder is deleted only after you have checked the import.
@@ -171,6 +187,4 @@ The `Learning/` folder is deleted only after you have checked the import.
 ## 9. Open questions
 
 - Is paying per token acceptable, or must an existing subscription be usable?
-- Should the companion work only on home Wi-Fi or from anywhere?
-- Which phone and tablet will run it?
 - Which operating systems must the app run on?

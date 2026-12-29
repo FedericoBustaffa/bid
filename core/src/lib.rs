@@ -16,3 +16,4 @@ pub mod render;
 pub mod sandbox;
 pub mod session;
 pub mod sync;
+pub mod visual;

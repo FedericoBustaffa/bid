@@ -271,7 +271,7 @@ impl Client {
             // Otherwise some models write the same reply again after the tools, and others only the rest.
             if let Some(last) = results.last_mut().filter(|_| !round.text.is_empty()) {
                 let result = last["content"].as_str().unwrap_or_default();
-                last["content"] = json!(format!("{result}\n\nNow write your whole reply to the student, who won't see what you wrote before using the tools."));
+                last["content"] = json!(format!("{result}\n\nOnce you are done with the tools, write your whole reply to the student, who won't see what you wrote before using them."));
             }
             // The model's reasoning goes back as it came, or some providers refuse to go on.
             let mut said = json!({ "role": "assistant", "content": round.text, "tool_calls": round.calls });

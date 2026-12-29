@@ -256,7 +256,7 @@ fn words(text: &str) -> HashSet<String> {
         .collect()
 }
 
-pub(crate) fn slug(text: &str) -> String {
+pub fn slug(text: &str) -> String {
     let mapped: String = text.to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { ' ' }).collect();
     mapped.split_whitespace().collect::<Vec<_>>().join("-")
 }
