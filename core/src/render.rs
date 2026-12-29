@@ -67,6 +67,22 @@ pub fn render(source: &str, mode: Mode) -> String {
     out
 }
 
+/// The same Markdown with every formula between dollars, the only form Obsidian knows.
+pub fn with_dollars(source: &str) -> String {
+    let source = source.replace([OPEN, CLOSE], "").replace("\r\n", "\n");
+    let (markdown, formulas) = extract_math(&source, false);
+    let write = |f: &Formula| match f.raw.get(2..f.raw.len().saturating_sub(2)) {
+        Some(body) if f.raw.starts_with("\\[") => format!("$${body}$$"),
+        Some(_) if f.raw.starts_with("\\(") => format!("${}$", f.tex),
+        _ => f.raw.clone(),
+    };
+    let piece = |piece| match piece {
+        Piece::Text(t) => t.to_string(),
+        Piece::Formula(index) => formulas.get(index).map_or(String::new(), write),
+    };
+    pieces(&markdown).into_iter().map(piece).collect()
+}
+
 pub fn is_safe_url(url: &str) -> bool {
     let lower = url.trim().to_ascii_lowercase();
     ["http://", "https://", "mailto:"].iter().any(|scheme| lower.starts_with(scheme))

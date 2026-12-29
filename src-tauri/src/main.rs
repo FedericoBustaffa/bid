@@ -5,6 +5,7 @@ use bid_core::{
     companion::{self, Network, News, Pairing},
     config::{self, Place, Settings},
     exam::{Exam, Examiner, Progress},
+    export,
     finder,
     handwriting::{self, Reading as Handwriting},
     import,
@@ -14,7 +15,7 @@ use bid_core::{
     notes::{self, Vault},
     provider::{Client, Model, Provider, Tools},
     render::{is_safe_url, render, Mode},
-    session::{self, Message, Recorded, Role, Store, Summary, Usage},
+    session::{self, Hit, Message, Recorded, Role, Store, Summary, Usage},
     sync::Sync,
     visual::{self, Easel, Trial, Visual},
 };
@@ -85,8 +86,12 @@ struct SyncState {
 
 #[derive(Clone, Serialize)]
 struct Shown {
+    id: Uuid,
     role: Role,
     html: String,
+    /// As written, to copy or edit.
+    source: String,
+    editable: bool,
     provider: Option<Provider>,
     model: Option<String>,
     effort: Option<String>,
@@ -145,7 +150,10 @@ fn show(app: &App, messages: &[Message]) -> Result<Vec<Shown>, String> {
     Ok(messages
         .iter()
         .map(|m| Shown {
+            id: m.id,
             role: m.role,
+            source: m.text.clone(),
+            editable: m.editable(),
             html: render(&m.text, if m.role == Role::User { Mode::Typed } else { Mode::Complete }),
             provider: m.written_with().map(|(provider, _)| provider),
             model: m.model.clone(),
@@ -296,6 +304,18 @@ async fn rename_session(handle: AppHandle, app: State<'_, App>, session: Uuid, t
     app.store.rename(session, &title).map_err(text)?;
     sync_now(handle);
     Ok(())
+}
+
+#[tauri::command]
+async fn search_sessions(app: State<'_, App>, query: String) -> Result<Vec<Hit>, String> {
+    app.store.search(&query).map_err(text)
+}
+
+/// Saves a chat as Markdown in the downloads folder.
+#[tauri::command]
+async fn export_session(handle: AppHandle, app: State<'_, App>, session: Uuid) -> Result<String, String> {
+    let (chat, messages) = app.store.open(session).map_err(text)?.ok_or("This chat was deleted.")?;
+    download(&handle, &chat.title, "chat", "md", &export::markdown(&chat, &messages))
 }
 
 /// Deletes a chat on every device. What was learned in it stays.
@@ -579,17 +599,22 @@ fn visual_tried(app: State<'_, App>, visual: Uuid, trial: Trial) {
     }
 }
 
-/// Saves a visual in the downloads folder, never over another file.
+/// Saves a visual in the downloads folder.
 #[tauri::command]
 async fn save_visual(handle: AppHandle, title: String, content: String, kind: String) -> Result<String, String> {
     if !["svg", "html"].contains(&kind.as_str()) {
         return Err("This can't be saved.".into());
     }
+    download(&handle, &title, "visual", &kind, &content)
+}
+
+/// Writes a file in the downloads folder, never over another one, and returns its path.
+fn download(handle: &AppHandle, title: &str, otherwise: &str, kind: &str, content: &str) -> Result<String, String> {
     let folder = match debug_var("BID_DATA_DIR") {
         Some(dir) => PathBuf::from(dir),
         None => handle.path().download_dir().map_err(text)?,
     };
-    let name = Some(import::slug(&title)).filter(|n| !n.is_empty()).unwrap_or("visual".into());
+    let name = Some(import::slug(title)).filter(|n| !n.is_empty()).unwrap_or(otherwise.into());
     for n in 1..1000 {
         let path = folder.join(if n == 1 { format!("{name}.{kind}") } else { format!("{name}-{n}.{kind}") });
         match std::fs::File::create_new(&path) {
@@ -656,6 +681,8 @@ fn preview(message: String) -> String {
 struct Ask {
     /// None asks again for the last reply.
     message: Option<String>,
+    /// The earlier message that this one takes the place of.
+    edit: Option<Uuid>,
     /// The student's code for the open exercise.
     code: Option<String>,
     /// Makes it a lesson, on the topic with this id if not empty.
@@ -707,20 +734,26 @@ async fn reply(
     Settings { provider, model, effort }: Settings,
     session: Uuid,
     new: bool,
-    Ask { message, code, lesson, note, exam, files, vision, tools: can_use_tools, pictures, usage }: Ask,
+    Ask { message, edit, code, lesson, note, exam, files, vision, tools: can_use_tools, pictures, usage }: Ask,
     cancel: &CancellationToken,
     updates: &Channel<Update>,
 ) -> Result<Outcome, String> {
     let mut rules = config::tutor_rules(&app.data).map_err(text)?;
     let mut entries = app.events.load().map_err(text)?;
     let mut history = if new { Vec::new() } else { app.store.load(session).map_err(text)? };
-    let note = history.last().map_or(note, |m| m.note.clone());
+    let dropped = match edit {
+        Some(edited) => session::rewind(&mut history, edited)?,
+        None => Vec::new(),
+    };
+    // Even the first message can be edited, and then it says what the session is about.
+    let origin = history.last().or(dropped.first()).cloned();
+    let note = origin.as_ref().map_or(note, |m| m.note.clone());
     // Read before anything is saved, so that a problem with it doesn't leave a message unanswered.
     let note_text = match &note {
         Some(path) => Some(vault(app)?.ok_or("Choose your notes folder in Settings to go on with this review.")?.read(path)?),
         None => None,
     };
-    let exam = history.last().map_or_else(|| exam.then(Exam::default), |m| m.exam.clone());
+    let exam = origin.as_ref().map_or_else(|| exam.then(Exam::default), |m| m.exam.clone());
     let attempt = match code {
         Some(code) => {
             let exercise = session::open_exercise(&history).ok_or("This exercise is closed.")?;
@@ -737,15 +770,28 @@ async fn reply(
             let mut message = Message::new(history.last().map(|m| m.id), Role::User, typed);
             message.attempt = attempt.map(|(attempt, _)| attempt);
             message.exam = exam;
-            message.lesson = history.last().map_or(lesson, |m| m.lesson.clone());
+            // What was learned since an older message stays, and with it the topic.
+            let last_turn = dropped.len() <= 2;
+            let before = if last_turn { origin.as_ref() } else { dropped.last() };
+            message.lesson = before.map_or(lesson, |m| m.lesson.clone());
             message.note = note.clone();
             message.files = files.clone();
             message.usage = usage;
             if !pictures.is_empty() {
                 app.pictures.lock().unwrap().insert(message.id, pictures);
+            } else if let Some(old) = dropped.first() {
+                let mut pictures = app.pictures.lock().unwrap();
+                if let Some(same) = pictures.get(&old.id).cloned() {
+                    pictures.insert(message.id, same);
+                }
             }
             app.store.append(session, &message).map_err(text)?;
             history.push(message);
+            if last_turn {
+                let undo: Vec<Uuid> = dropped.into_iter().flat_map(|m| m.records).flat_map(|r| r.entries).collect();
+                entries.retain(|e| !undo.contains(&e.id));
+                take_back(app, undo)?;
+            }
         }
         // The new reply becomes a second branch, next to the old one.
         None if history.last().is_some_and(|m| m.role == Role::Assistant) => {
@@ -907,7 +953,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            start, sync_now, set_repository, current_choice, sessions, open_session, rename_session, delete_session, fonts, models, set_choice, set_key, open_link, stop, send, run_code, visual_tried, save_visual, networks, pair, unpair, read_handwriting, preview,
+            start, sync_now, set_repository, current_choice, sessions, open_session, rename_session, search_sessions, export_session, delete_session, fonts, models, set_choice, set_key, open_link, stop, send, run_code, visual_tried, save_visual, networks, pair, unpair, read_handwriting, preview,
             knowledge, sheet, correct, undo, import_learning, lesson_map, folder_state, set_folder, find_files, page_picture
         ])
         .run(tauri::generate_context!())

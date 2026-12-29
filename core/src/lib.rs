@@ -3,6 +3,7 @@
 pub mod coding;
 pub mod config;
 pub mod exam;
+pub mod export;
 pub mod finder;
 pub mod folder;
 pub mod import;

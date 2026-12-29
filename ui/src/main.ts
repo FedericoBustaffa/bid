@@ -14,7 +14,8 @@ interface PageRef { file: string; page: number }
 interface FolderState { folder: string; files: number; error: string | null }
 interface Progress { reached: number; total: number; finished: boolean }
 interface Recorded { html: string; entries: string[]; undone: boolean }
-interface Shown { role: "user" | "assistant"; html: string; provider: Provider | null; model: string | null; effort: string | null; cost: number | null; tokens: number | null; incomplete: string | null; lesson: string | null; note: string | null; files: string[]; exam: Progress | null; exercise: Exercise | null; visuals: Visual[]; records: Recorded[]; pages: PageRef[] }
+interface Hit extends Summary { message: string | null; around: string }
+interface Shown { id: string; source: string; editable: boolean; role: "user" | "assistant"; html: string; provider: Provider | null; model: string | null; effort: string | null; cost: number | null; tokens: number | null; incomplete: string | null; lesson: string | null; note: string | null; files: string[]; exam: Progress | null; exercise: Exercise | null; visuals: Visual[]; records: Recorded[]; pages: PageRef[] }
 type Provider = "openrouter" | "google";
 interface Choice { provider: Provider; model: string; effort?: string | null }
 interface Model { provider: Provider; id: string; name: string; price: [number, number] | null; efforts: string[]; default_effort: string | null; tools: boolean; vision: boolean }
@@ -33,11 +34,11 @@ const modelsDialog = $<HTMLDialogElement>("models");
 const settingsDialog = $<HTMLDialogElement>("settings");
 
 /** What a chat shows: its messages, the reply arriving now, and its last error. */
-interface Chat { id: string | null; messages: Shown[]; live: string | null; error: string | null; choice: Choice; /** In lessons, the topic's id or "". */ lesson: string | null; /** In reviews, the note's path. */ note: string | null; /** Course files linked to the session. */ files: string[]; exam: boolean; /** Handwritten pages not sent yet. */ papers: Paper[] }
+interface Chat { id: string | null; messages: Shown[]; live: string | null; error: string | null; choice: Choice; /** In lessons, the topic's id or "". */ lesson: string | null; /** In reviews, the note's path. */ note: string | null; /** Course files linked to the session. */ files: string[]; exam: boolean; /** Handwritten pages not sent yet. */ papers: Paper[]; /** The message being edited, and its new text. */ edit: { id: string; text: string } | null }
 
 /** What new chats start with: the last model picked. */
 let preferred: Choice = { provider: "openrouter", model: "" };
-const blank = (lesson: string | null = null, note: string | null = null, exam = false): Chat => ({ id: null, messages: [], live: null, error: null, choice: preferred, lesson, note, files: [], exam, papers: [] });
+const blank = (lesson: string | null = null, note: string | null = null, exam = false): Chat => ({ id: null, messages: [], live: null, error: null, choice: preferred, lesson, note, files: [], exam, papers: [], edit: null });
 let chat = blank();
 /** Chats with a reply on its way, which go on while another one is open. */
 const busy = new Map<string, Chat>();
@@ -64,7 +65,13 @@ function draw() {
   list.replaceChildren(
     ...chat.messages.map((m, i) => {
       const node = element("article", m.role);
+      node.dataset.id = m.id;
+      if (chat.edit?.id === m.id && chat.live === null) {
+        node.append(editor(chat.edit, i));
+        return node;
+      }
       node.append(body(m.html));
+      for (const code of node.querySelectorAll("pre")) copyable(code);
       if (m.visuals.length) node.append(visualList(m.visuals));
       if (m.pages.length) node.append(pageList(m.pages));
       if (m.records.length) node.append(recordList(m.records));
@@ -72,6 +79,21 @@ function draw() {
         const last = i === chat.messages.length - 1;
         const foot = element("footer", "", [m.model, m.effort && `thinking ${effortName(m.effort)}`, m.incomplete && `Incomplete: ${m.incomplete}`].filter(Boolean).join(" · "));
         if (last && chat.live === null) foot.append(retryButton("Reply again"));
+        foot.append(copyButton(m.source));
+        node.append(foot);
+      } else {
+        const foot = element("footer", "");
+        if (m.editable && chat.live === null) {
+          const edit = element("button", "quiet", "Edit");
+          edit.onclick = () => {
+            startEditing({ id: m.id, text: m.source });
+            const field = list.querySelector<HTMLTextAreaElement>(".editor textarea")!;
+            field.focus({ preventScroll: true });
+            field.closest("article")!.scrollIntoView({ block: "nearest" });
+          };
+          foot.append(edit);
+        }
+        foot.append(copyButton(m.source));
         node.append(foot);
       }
       return node;
@@ -111,6 +133,78 @@ function draw() {
   drawPapers(chat);
   drawPairing(chat);
   drawLessonMap().catch(fail);
+}
+
+/** Starts, or stops with null, where the chat is now. */
+function startEditing(edit: Chat["edit"]) {
+  const top = scroller.scrollTop;
+  chat.edit = edit;
+  draw();
+  list.querySelector(".editor textarea")?.dispatchEvent(new Event("input"));
+  scroller.scrollTop = top;
+}
+
+/** Takes the place of a message while it is edited. */
+function editor(edit: { id: string; text: string }, at: number) {
+  const form = element("form", "editor") as HTMLFormElement;
+  const field = document.createElement("textarea");
+  field.setAttribute("aria-label", "Edited message");
+  field.value = edit.text;
+  const fit = () => {
+    field.style.height = "auto";
+    field.style.height = `${field.scrollHeight + 2}px`;
+  };
+  field.oninput = () => {
+    edit.text = field.value;
+    fit();
+  };
+  const stop = () => {
+    startEditing(null);
+    input.focus();
+  };
+  field.onkeydown = (event) => {
+    if (event.isComposing) return;
+    if (event.key === "Escape") stop();
+    else if (event.key === "Enter" && !event.shiftKey) form.requestSubmit();
+    else return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    if (field.value.trim()) send(field.value.trim(), null, [], edit.id);
+  };
+  const after = chat.messages.length - at - 1;
+  const note = after < 2 ? "The tutor replies again." : `The ${after} messages after it are replaced.${chat.lesson === null ? "" : " What they recorded in Knowledge stays."}`;
+  const cancel = element("button", "", "Cancel") as HTMLButtonElement;
+  cancel.type = "button";
+  cancel.onclick = stop;
+  const row = element("div", "row");
+  row.append(element("span", "hint", note), cancel, element("button", "primary", "Send"));
+  form.append(field, row);
+  requestAnimationFrame(fit);
+  return form;
+}
+
+function copyButton(text: string) {
+  const button = element("button", "quiet", "Copy");
+  button.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      button.textContent = "Copied";
+    } catch {
+      button.textContent = "Not copied";
+    }
+    setTimeout(() => { button.textContent = "Copy"; }, 1500);
+  };
+  return button;
+}
+
+/** Puts a copy button on a block of code, where it doesn't scroll away with it. */
+function copyable(code: HTMLElement) {
+  const box = element("div", "code");
+  code.replaceWith(box);
+  box.append(code, copyButton(code.textContent!.replace(/\n$/, "")));
 }
 
 function drawLive() {
@@ -259,8 +353,8 @@ function sessionItem(s: Summary) {
   button.title = s.title;
   button.onclick = () => open(s.id);
   const more = element("button", "more", "⋯");
-  more.title = "Rename or delete";
-  more.setAttribute("aria-label", `Rename or delete ${s.title}`);
+  more.title = "Rename, export or delete";
+  more.setAttribute("aria-label", `Rename, export or delete ${s.title}`);
   more.onclick = () => manage(s);
   item.oncontextmenu = (event) => { event.preventDefault(); manage(s); };
   item.append(button, more);
@@ -307,6 +401,13 @@ $("manage-delete").onclick = async () => {
     $("manage-note").textContent = String(e);
   }
 };
+$("manage-export").onclick = async () => {
+  try {
+    $("manage-note").textContent = `Saved as ${await invoke<string>("export_session", { session: managed!.id })}`;
+  } catch (e) {
+    $("manage-note").textContent = String(e);
+  }
+};
 $("manage-close").onclick = () => manageDialog.close();
 
 /** Clears what the window still has of a deleted chat. */
@@ -320,9 +421,64 @@ function forget(id: string) {
 
 async function refreshSessions() {
   drawSessions(await invoke<Summary[]>("sessions"));
+  await searchChats();
 }
 
-async function open(id: string) {
+const searchBox = $<HTMLInputElement>("search");
+let searches = 0;
+
+/** Lists the chats with the words in the search box, in place of all of them. */
+async function searchChats() {
+  const query = searchBox.value.trim();
+  const turn = ++searches;
+  const hits = query ? await invoke<Hit[]>("search_sessions", { query }) : [];
+  if (turn !== searches) return; // something else was typed meanwhile
+  $("kinds").hidden = !!query;
+  $("found").hidden = !query;
+  const words = new RegExp(`(${query.split(/\s+/).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`, "giu");
+  $("found").replaceChildren(...hits.map((hit) => {
+    const item = sessionItem(hit);
+    const button = item.querySelector<HTMLElement>(".open")!;
+    button.onclick = () => open(hit.id, hit.message);
+    if (hit.around) {
+      const around = element("small", "");
+      // Splitting by a group keeps what matched, at the odd places.
+      around.append(...hit.around.split(words).map((part, i) => (i % 2 ? element("mark", "", part) : part)));
+      button.append(around);
+    }
+    return item;
+  }));
+  if (query && !hits.length) $("found").append(element("li", "hint", "Nothing found"));
+  drawState();
+}
+
+let typing = 0;
+searchBox.oninput = () => {
+  clearTimeout(typing);
+  typing = window.setTimeout(() => searchChats().catch(fail), searchBox.value ? 150 : 0);
+};
+searchBox.onkeydown = async (event) => {
+  if (event.isComposing || !["Enter", "Escape"].includes(event.key)) return;
+  event.preventDefault();
+  clearTimeout(typing);
+  if (event.key === "Escape") searchBox.value = "";
+  await searchChats().catch(fail);
+  if (event.key === "Enter") $("found").querySelector<HTMLButtonElement>(".open")?.click();
+  else input.focus();
+};
+
+/** Hidden or not is remembered on this device. */
+function showSidebar(show: boolean) {
+  document.querySelector("nav")!.hidden = !show;
+  for (const button of document.querySelectorAll(".nav-toggle")) button.setAttribute("aria-expanded", String(show));
+  localStorage.setItem("sidebar", show ? "" : "hidden");
+}
+const sidebarShown = () => !document.querySelector("nav")!.hidden;
+for (const button of document.querySelectorAll<HTMLElement>(".nav-toggle")) button.onclick = () => showSidebar(!sidebarShown());
+showSidebar(localStorage.getItem("sidebar") !== "hidden");
+
+/** Opens a chat at its end, or at a message. */
+async function open(id: string, message: string | null = null) {
   closeKnowledge();
   if (id !== chat.id) closeVisual();
   // The paired chat keeps its pages while another one is open.
@@ -347,9 +503,13 @@ async function open(id: string) {
   draw();
   toBottom();
   input.focus();
+  const found = message && list.querySelector(`article[data-id="${message}"]`);
+  if (!found) return;
+  found.toggleAttribute("data-found", true); // first, since it comes with a margin
+  found.scrollIntoView({ block: "start" });
 }
 
-async function send(message: string | null, code: string | null = null, papers: Paper[] = []) {
+async function send(message: string | null, code: string | null = null, papers: Paper[] = [], edit: string | null = null) {
   const target = chat;
   if (target.live !== null) return;
   if (needsTools(target) && currentModel()?.tools === false) {
@@ -359,7 +519,7 @@ async function send(message: string | null, code: string | null = null, papers: 
   target.error = null;
   const typed = message;
   if (message !== null) {
-    setInput("");
+    if (!edit) setInput("");
     message = [message, ...papers.map((p) => p.text.trim())].filter(Boolean).join("\n\n");
   }
   drawState();
@@ -375,6 +535,7 @@ async function send(message: string | null, code: string | null = null, papers: 
     }
     if (update.kind === "started") {
       started = true;
+      target.edit = null;
       target.papers = target.papers.filter((p) => !papers.includes(p));
       target.id = update.session;
       target.messages = update.messages;
@@ -391,7 +552,7 @@ async function send(message: string | null, code: string | null = null, papers: 
     outcome = await invoke<Outcome>("send", {
       session: target.id,
       choice: target.choice,
-      ask: { message, code, lesson: target.lesson, note: target.note, exam: target.exam, files: target.files, vision: currentModel()?.vision ?? false, tools: currentModel()?.tools ?? false, pictures: papers.map((p) => p.picture), usage: total(papers) },
+      ask: { message, edit, code, lesson: target.lesson, note: target.note, exam: target.exam, files: target.files, vision: currentModel()?.vision ?? false, tools: currentModel()?.tools ?? false, pictures: papers.map((p) => p.picture), usage: total(papers) },
       updates,
     });
   } catch (e) {
@@ -407,7 +568,7 @@ async function send(message: string | null, code: string | null = null, papers: 
   if (chat === target) {
     const follow = nearBottom();
     // Nothing was saved, so give the text back.
-    if (!outcome && !started && typed !== null && !input.value) setInput(typed);
+    if (!outcome && !started && typed !== null && !edit && !input.value) setInput(typed);
     draw();
     // Only a new one opens by itself: when a chat is opened again, its buttons do.
     const visual = outcome?.messages.at(-1)?.visuals.at(-1);
@@ -764,7 +925,7 @@ $("new-review").onclick = () => openFinder({
 $("new-lesson").onclick = () => begin("");
 $("new-exam").onclick = () => begin(null, "", null, true);
 onStudy((topic, name) => begin(topic, `Let's continue with ${name}.`));
-onOpenSession(open);
+onOpenSession((id) => open(id));
 $("composer").onsubmit = (event) => {
   event.preventDefault();
   if (chat.live !== null) {
@@ -814,6 +975,15 @@ $("settings-open").onclick = () => {
 $("settings-close").onclick = () => settingsDialog.close();
 $("lesson-map-open").onclick = () => drawLessonMap($("lesson-map").hidden === true).catch(fail);
 $("lesson-map-close").onclick = () => { drawLessonMap(false).catch(fail); input.focus(); };
+document.addEventListener("keydown", (event) => {
+  if (!event.ctrlKey || event.altKey || event.shiftKey || document.querySelector("dialog[open]")) return;
+  const key = event.key.toLowerCase();
+  if (key !== "b" && key !== "f") return;
+  event.preventDefault();
+  if (key === "b") return showSidebar(!sidebarShown());
+  showSidebar(true);
+  searchBox.select();
+});
 document.addEventListener("keydown", (event) => {
   if ($("chat").hidden || document.querySelector("dialog[open]")) return;
   if (event.key.toLowerCase() === "p" && event.ctrlKey && !event.altKey && !event.shiftKey) {

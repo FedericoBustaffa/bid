@@ -12,7 +12,9 @@
       <button id="new-review">Review a note</button>
       <button id="new">New chat</button>
       <button id="knowledge-open">Knowledge</button>
+      <input id="search" type="search" placeholder="Search" title="Search every chat (Ctrl+F)" aria-label="Search every chat" autocomplete="off" spellcheck="false" />
       <div id="sessions">
+        <div id="kinds">
         <h2 id="lessons-title">Lessons</h2>
         <ul id="lessons"></ul>
         <h2 id="exams-title">Exams</h2>
@@ -21,12 +23,15 @@
         <ul id="reviews"></ul>
         <h2 id="chats-title">Chats</h2>
         <ul id="chats"></ul>
+        </div>
+        <ul id="found" aria-label="Found" hidden></ul>
       </div>
       <button id="sync" class="hint" title="Sync now" hidden></button>
       <button id="settings-open">Settings</button>
     </nav>
     <main id="chat">
       <header>
+        <button class="nav-toggle" title="Show or hide the sidebar (Ctrl+B)" aria-label="Sidebar">☰</button>
         <button id="model" title="Choose a model"></button>
         <select id="effort" title="How much the model thinks before replying" aria-label="Thinking level" hidden></select>
         <span id="progress"></span>
@@ -64,6 +69,7 @@
 
     <main id="knowledge" hidden>
       <header>
+        <button class="nav-toggle" title="Show or hide the sidebar (Ctrl+B)" aria-label="Sidebar">☰</button>
         <select id="topic" aria-label="Topic"></select>
         <span id="counts"></span>
         <span id="zoom" class="field">
@@ -127,7 +133,7 @@
       <h2>Chat</h2>
       <form id="manage-form" class="field"><input id="manage-name" aria-label="Name" maxlength="60" autocomplete="off" /><button class="primary">Rename</button></form>
       <p id="manage-note" class="hint" role="status"></p>
-      <div class="row"><button type="button" id="manage-delete" class="remove danger">Delete…</button><button type="button" id="manage-close">Close</button></div>
+      <div class="row"><button type="button" id="manage-delete" class="remove danger">Delete…</button><button type="button" id="manage-export" title="Save as Markdown in the downloads folder">Export</button><button type="button" id="manage-close">Close</button></div>
     </dialog>
 
     <dialog id="settings">

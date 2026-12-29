@@ -106,12 +106,26 @@ impl Message {
         Self { id: Uuid::now_v7(), parent, time: now(), role, text, provider: None, model: None, effort: None, usage: None, incomplete: None, lesson: None, note: None, files: Vec::new(), exam: None, exercise: None, attempt: None, pictures: Vec::new(), visuals: Vec::new(), records: Vec::new(), concept: None, pages: Vec::new() }
     }
 
+    /// Exams go on from each answer, and sent code has its result, so those stay as they are.
+    pub fn editable(&self) -> bool {
+        self.role == Role::User && self.exam.is_none() && self.attempt.is_none()
+    }
+
     /// Early replies didn't record the provider, but OpenRouter's ids have a slash.
     pub fn written_with(&self) -> Option<(Provider, &str)> {
         let model = self.model.as_deref()?;
         let guess = if model.contains('/') { Provider::OpenRouter } else { Provider::Google };
         Some((self.provider.unwrap_or(guess), model))
     }
+}
+
+/// Goes back to before the message being edited. Returns what is left behind, that message first.
+pub fn rewind(messages: &mut Vec<Message>, edited: Uuid) -> Result<Vec<Message>, String> {
+    let at = messages.iter().position(|m| m.id == edited).ok_or("This message is no longer in the chat.")?;
+    if !messages[at].editable() {
+        return Err("This message can't be edited.".into());
+    }
+    Ok(messages.split_off(at))
 }
 
 /// The coding side of a session, from its messages.
@@ -149,7 +163,17 @@ pub enum Kind {
     Exam,
 }
 
+/// A chat that has all the words searched for.
 #[derive(Debug, Serialize)]
+pub struct Hit {
+    #[serde(flatten)]
+    pub chat: Summary,
+    /// Where they are, unless they are in the title.
+    pub message: Option<Uuid>,
+    pub around: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub struct Summary {
     pub id: Uuid,
     pub title: String,
@@ -228,21 +252,46 @@ impl Store {
     pub fn list(&self) -> io::Result<Vec<Summary>> {
         let mut out = Vec::new();
         for id in self.ids()? {
-            let found = self.read(id)?;
-            if found.deleted {
-                continue;
-            }
-            let messages = latest_branch(found.messages);
-            let (Some(first), Some(last)) = (messages.first(), messages.last()) else { continue };
-            let (kind, name) = match &first.note {
-                Some(note) => (Kind::Review, crate::notes::name(note).to_string()),
-                None if first.exam.is_some() => (Kind::Exam, title(&first.text)),
-                None if first.lesson.is_some() => (Kind::Lesson, title(&first.text)),
-                None => (Kind::Chat, title(&first.text)),
-            };
-            out.push(Summary { id, title: found.title.unwrap_or(name), updated: last.time, kind });
+            out.extend(self.open(id)?.map(|(chat, _)| chat));
         }
         out.sort_by_key(|s| std::cmp::Reverse(s.updated));
+        Ok(out)
+    }
+
+    /// A session and its messages, or nothing if it is deleted or empty.
+    pub fn open(&self, id: Uuid) -> io::Result<Option<(Summary, Vec<Message>)>> {
+        let found = self.read(id)?;
+        if found.deleted {
+            return Ok(None);
+        }
+        let messages = latest_branch(found.messages);
+        let (Some(first), Some(last)) = (messages.first(), messages.last()) else { return Ok(None) };
+        let (kind, name) = match &first.note {
+            Some(note) => (Kind::Review, crate::notes::name(note).to_string()),
+            None if first.exam.is_some() => (Kind::Exam, title(&first.text)),
+            None if first.lesson.is_some() => (Kind::Lesson, title(&first.text)),
+            None => (Kind::Chat, title(&first.text)),
+        };
+        let chat = Summary { id, title: found.title.unwrap_or(name), updated: last.time, kind };
+        Ok(Some((chat, messages)))
+    }
+
+    /// Chats with all the words in the title or in one message, the most recent first.
+    pub fn search(&self, query: &str) -> io::Result<Vec<Hit>> {
+        let words: Vec<Vec<char>> = query.split_whitespace().map(|w| w.chars().map(lower).collect()).collect();
+        let mut out = Vec::new();
+        if words.is_empty() {
+            return Ok(out);
+        }
+        for id in self.ids()? {
+            let Some((chat, messages)) = self.open(id)? else { continue };
+            if find(&chat.title, &words).is_some() {
+                out.push(Hit { chat, message: None, around: String::new() });
+            } else if let Some((message, around)) = messages.iter().rev().find_map(|m| Some((m.id, find(&m.text, &words)?))) {
+                out.push(Hit { chat, message: Some(message), around });
+            }
+        }
+        out.sort_by_key(|hit| std::cmp::Reverse(hit.chat.updated));
         Ok(out)
     }
 
@@ -288,6 +337,24 @@ fn latest_branch(messages: Vec<Message>) -> Vec<Message> {
     }
     branch.reverse();
     branch
+}
+
+fn lower(c: char) -> char {
+    c.to_lowercase().next().unwrap_or(c)
+}
+
+/// The text around the first of the words, if all of them are there.
+fn find(text: &str, words: &[Vec<char>]) -> Option<String> {
+    let all: Vec<char> = text.chars().collect();
+    let low: Vec<char> = all.iter().copied().map(lower).collect();
+    let mut first = usize::MAX;
+    for word in words {
+        first = first.min(low.windows(word.len()).position(|part| part == word)?);
+    }
+    let (from, to) = (first.saturating_sub(30), all.len().min(first + 90));
+    let part: String = all[from..to].iter().collect();
+    let part = part.split_whitespace().collect::<Vec<_>>().join(" ");
+    Some(format!("{}{part}{}", if from > 0 { "…" } else { "" }, if to < all.len() { "…" } else { "" }))
 }
 
 fn title(text: &str) -> String {
@@ -370,6 +437,50 @@ mod tests {
         new.provider = Some(Provider::Google);
         assert_eq!(new.written_with(), Some((Provider::Google, "a/b")));
         assert!(serde_json::to_string(&new).unwrap().contains(r#""provider":"google""#));
+    }
+
+    #[test]
+    fn searching_titles_and_messages() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path(), "a".into());
+        let (old, new, gone) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+        let one = say(&store, old, None, Role::User, "Entropy È", 1);
+        let two = say(&store, old, Some(&one), Role::Assistant, &format!("{}\nHuffman  codes are\noptimal. {}", "x ".repeat(50), "y ".repeat(90)), 2);
+        say(&store, new, None, Role::User, "About HUFFMAN codes", 3);
+        say(&store, gone, None, Role::User, "Huffman codes", 4);
+        store.delete(gone).unwrap();
+        let hits = store.search(" codes huffman ").unwrap();
+        assert_eq!(hits.iter().map(|h| (h.chat.id, h.message)).collect::<Vec<_>>(), [(new, None), (old, Some(two.id))]);
+        assert!(hits[1].around.starts_with('…') && hits[1].around.contains("Huffman codes are optimal.") && hits[1].around.ends_with('…'), "{}", hits[1].around);
+        assert_eq!(store.search("è").unwrap().len(), 1);
+        assert!(store.search("entropy huffman").unwrap().is_empty(), "the words must be together");
+        assert!(store.search("  ").unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_edited_message_starts_a_new_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path(), "a".into());
+        let id = Uuid::now_v7();
+        let one = say(&store, id, None, Role::User, "one", 1);
+        let two = say(&store, id, Some(&one), Role::Assistant, "two", 2);
+        let three = say(&store, id, Some(&two), Role::User, "thre", 3);
+        say(&store, id, Some(&three), Role::Assistant, "what?", 4);
+        let mut history = store.load(id).unwrap();
+        assert!(rewind(&mut history, two.id).is_err(), "not the tutor's");
+        assert_eq!(rewind(&mut history, three.id).unwrap().len(), 2);
+        say(&store, id, history.last(), Role::User, "three", 5);
+        assert_eq!(texts(&store, id), ["one", "two", "three"]);
+        assert!(rewind(&mut store.load(id).unwrap(), three.id).is_err(), "it was replaced");
+        let mut first = store.load(id).unwrap();
+        rewind(&mut first, one.id).unwrap();
+        assert!(first.is_empty());
+        say(&store, id, None, Role::User, "ONE", 6);
+        assert_eq!(texts(&store, id), ["ONE"]);
+
+        let mut answer = Message::new(None, Role::User, "answer".into());
+        answer.exam = Some(Exam::default());
+        assert!(rewind(&mut vec![answer.clone()], answer.id).is_err(), "not in exams");
     }
 
     #[test]

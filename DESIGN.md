@@ -115,6 +115,10 @@ bid-data/
 - **Deleting** (built). Each device replaces its own part of the chat with a mark, so a
   deleted chat can't come back or conflict. What was learned in it stays. A deleted chat
   stays in git history unless the history is rewritten.
+- **Editing a message** (built). The new text starts a branch next to the old one, which
+  stays on disk but isn't shown or searched. Editing the last message takes back what its reply
+  recorded, like Reply again; editing an older one keeps what was learned since. Exam
+  answers and sent code can't be edited.
 - **No encryption** (agreed). GitHub can read the private repo, and that is
   accepted.
 
