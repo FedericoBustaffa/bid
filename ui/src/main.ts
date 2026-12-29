@@ -14,8 +14,9 @@ interface PageRef { file: string; page: number }
 interface FolderState { folder: string; files: number; error: string | null }
 interface Progress { reached: number; total: number; finished: boolean }
 interface Recorded { html: string; entries: string[]; undone: boolean }
+interface Plan { topic: Topic; current: string | null; proposed: boolean }
 interface Hit extends Summary { message: string | null; around: string }
-interface Shown { id: string; source: string; editable: boolean; role: "user" | "assistant"; html: string; provider: Provider | null; model: string | null; effort: string | null; cost: number | null; tokens: number | null; incomplete: string | null; lesson: string | null; note: string | null; files: string[]; exam: Progress | null; exercise: Exercise | null; visuals: Visual[]; records: Recorded[]; pages: PageRef[] }
+interface Shown { id: string; source: string; editable: boolean; role: "user" | "assistant"; html: string; provider: Provider | null; model: string | null; effort: string | null; cost: number | null; tokens: number | null; incomplete: string | null; lesson: string | null; note: string | null; files: string[]; exam: Progress | null; exercise: Exercise | null; visuals: Visual[]; records: Recorded[]; plan: Plan | null; pages: PageRef[] }
 type Provider = "openrouter" | "google";
 interface Choice { provider: Provider; model: string; effort?: string | null }
 interface Model { provider: Provider; id: string; name: string; price: [number, number] | null; efforts: string[]; default_effort: string | null; tools: boolean; vision: boolean }
@@ -72,6 +73,7 @@ function draw() {
       }
       node.append(body(m.html));
       for (const code of node.querySelectorAll("pre")) copyable(code);
+      if (m.plan) node.append(planView(m.plan, i === chat.messages.length - 1 && chat.live === null));
       if (m.visuals.length) node.append(visualList(m.visuals));
       if (m.pages.length) node.append(pageList(m.pages));
       if (m.records.length) node.append(recordList(m.records));
@@ -133,6 +135,37 @@ function draw() {
   drawPapers(chat);
   drawPairing(chat);
   drawLessonMap().catch(fail);
+}
+
+/** A plan as a graph. Choosing a concept shows what it depends on and what needs it. */
+function planView({ topic, current, proposed }: Plan, last: boolean) {
+  const box = element("div", "graph");
+  const view = new MapView(box, (concept) => {
+    selected = selected === concept ? "" : concept;
+    view.draw(topic.concepts, { selected, current: current ?? "" });
+  });
+  let selected = "";
+  const size = view.draw(topic.concepts, { current: current ?? "" });
+  const room = Math.min(list.clientWidth - 42, size.width);
+  box.style.height = `${Math.ceil(Math.max(0.5, room / size.width) * size.height)}px`;
+  const all = element("section", "plan");
+  all.setAttribute("aria-label", proposed ? "Proposed plan" : "Map of the topic");
+  const goal = element("p", "hint");
+  goal.innerHTML = topic.goal; // rendered by the Rust side, like the messages
+  drawMath(goal);
+  all.append(element("strong", "", `${proposed ? "Proposed plan" : "Where you are"}: ${topic.name}`), goal, box);
+  if (proposed && last) {
+    const row = element("div", "row");
+    const agree = element("button", "primary", "Start with this plan");
+    agree.onclick = () => {
+      const draft = input.value;
+      send("I agree with this plan, let's start.");
+      setInput(draft);
+    };
+    row.append(element("span", "hint", "Or write what you would change."), agree);
+    all.append(row);
+  }
+  return all;
 }
 
 /** Starts, or stops with null, where the chat is now. */

@@ -123,6 +123,10 @@ article:has(.editor) { width: 100%; max-width: 100%; }
 .editor .hint { flex: 1; margin: 0; }
 .code { position: relative; }
 .code .quiet { position: absolute; top: 6px; right: 6px; background: var(--side); padding: 2px 8px; border-radius: 4px; }
+.plan { margin-top: 12px; border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+.plan .graph { max-height: 60vh; }
+.plan .row { align-items: center; margin-top: 10px; }
+.plan .row .hint { flex: 1; margin: 0; }
 .records { margin-top: 10px; font-size: .8125rem; color: var(--muted); border-left: 2px solid var(--line); padding-left: 10px; }
 .records li { display: flex; gap: 10px; align-items: baseline; padding: 1px 0; }
 .records [data-undone] span { text-decoration: line-through; }

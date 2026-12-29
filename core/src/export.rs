@@ -27,6 +27,9 @@ pub fn markdown(chat: &Summary, messages: &[Message]) -> String {
             }
             out.push('\n');
         }
+        if let Some(plan) = &message.plan {
+            let _ = write!(out, "\n**Proposed plan.** {}", plan.list());
+        }
         for visual in &message.visuals {
             let _ = write!(out, "\n*Visual in the app: {}*\n", visual.title);
         }

@@ -7,9 +7,9 @@ use crate::{
     import::slug,
     learner::{self, Concept, Entry, Event, Level, Source, Status, Topic, Verdict},
     provider::{read_arguments, tool, ToolResult},
-    session::Recorded,
+    session::{Message, Recorded},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
@@ -27,9 +27,15 @@ pub struct Lesson {
     pub records: Vec<Recorded>,
     /// The concept the tutor said it is on.
     pub concept: Option<String>,
+    /// The plan the student was shown and hasn't agreed to yet.
+    pub proposed: Option<Plan>,
+    /// The plan this reply shows.
+    pub plan: Option<Plan>,
+    /// A new topic starts only from a plan the student has seen.
+    pub must_propose: bool,
 }
 
-#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum Part {
     Start,
@@ -37,7 +43,7 @@ enum Part {
     Goal,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 struct Planned {
     name: String,
     #[serde(default)]
@@ -47,11 +53,30 @@ struct Planned {
     sources: String,
 }
 
-#[derive(Deserialize)]
-struct Plan {
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Plan {
     topic: String,
     goal: String,
     concepts: Vec<Planned>,
+}
+
+impl Plan {
+    /// The concepts as a Markdown list.
+    pub fn list(&self) -> String {
+        let line = |c: &Planned| match c.requires.is_empty() {
+            true => format!("- {}\n", c.name),
+            false => format!("- {}; requires {}\n", c.name, c.requires.join(", ")),
+        };
+        format!("{}: {}\n\n{}", self.topic, self.goal, self.concepts.iter().map(line).collect::<String>())
+    }
+}
+
+const PLANNED: &str = "Plan: ";
+
+/// The last plan shown in a lesson, if none was saved since.
+pub fn proposed(messages: &[Message]) -> Option<Plan> {
+    let last = messages.iter().rev().find(|m| m.plan.is_some() || m.records.iter().any(|r| r.label.starts_with(PLANNED)))?;
+    last.plan.clone()
 }
 
 #[derive(Deserialize)]
@@ -102,24 +127,28 @@ pub fn tools() -> Vec<Value> {
     let text = |about: &str| json!({ "type": "string", "description": about });
     let one_of = |all: &[&str], about: &str| json!({ "type": "string", "enum": all, "description": about });
     let concept = text("The concept's name, exactly as in the plan");
+    let plan = json!({
+        "topic": text("A short name for the topic"),
+        "goal": text("What the student wants from it, and whether it is an overview or a deep study"),
+        "concepts": { "type": "array", "description": "In teaching order", "items": {
+            "type": "object",
+            "properties": {
+                "name": text("A short name, at most about 40 characters"),
+                "requires": { "type": "array", "items": { "type": "string" }, "description": "Names of the concepts it builds on directly, from this plan or already in the learner memory" },
+                "part": one_of(&["start", "step", "goal"], "start: taken as already known; step: to be taught; goal: the single concept or skill everything leads to"),
+                "sources": text("Where it is in the student's material, if known"),
+            },
+            "required": ["name", "requires", "part"],
+        }},
+    });
     vec![
+        tool("propose_plan", "Show the student a plan as a graph, below your reply, before they agree to it. Nothing is saved.",
+            plan.clone(), &["topic", "goal", "concepts"]),
+        tool("save_proposed_plan", "Save the plan as you proposed it, once the student agrees.", json!({}), &[]),
         tool("open_topic", "Go on with a topic that is already in the learner memory. Returns its plan and evidence.",
             json!({ "topic": text("The topic's name") }), &["topic"]),
-        tool("save_plan", "Save the plan the student agreed to, or extend the current one. Concepts already in the topic stay.",
-            json!({
-                "topic": text("A short name for the topic"),
-                "goal": text("What the student wants from it, and whether it is an overview or a deep study"),
-                "concepts": { "type": "array", "description": "In teaching order", "items": {
-                    "type": "object",
-                    "properties": {
-                        "name": text("A short name, at most about 40 characters"),
-                        "requires": { "type": "array", "items": { "type": "string" }, "description": "Names of the concepts it builds on directly, from this plan or already in the learner memory" },
-                        "part": one_of(&["start", "step", "goal"], "start: taken as already known; step: to be taught; goal: the single concept or skill everything leads to"),
-                        "sources": text("Where it is in the student's material, if known"),
-                    },
-                    "required": ["name", "requires", "part"],
-                }},
-            }), &["topic", "goal", "concepts"]),
+        tool("save_plan", "Save a plan, or extend the current one. Concepts already in the topic stay.",
+            plan, &["topic", "goal", "concepts"]),
         tool("start_concept", "Say which concept you are teaching now, each time you move to one. The student sees it on the map.",
             json!({ "concept": concept }), &["concept"]),
         tool("record_answer", "Record how the student answered one of your questions.",
@@ -157,7 +186,14 @@ pub fn current<'a>(topic: &'a Topic, named: Option<&str>) -> Option<&'a Concept>
 
 impl Lesson {
     pub fn new(session: Uuid, topic: String, concept: Option<String>, entries: Vec<Entry>) -> Self {
-        Self { session, topic, before: entries.len(), entries, records: Vec::new(), concept }
+        Self { session, topic, before: entries.len(), entries, records: Vec::new(), concept, proposed: None, plan: None, must_propose: false }
+    }
+
+    /// The topic as it would be with this plan. Fails if the plan makes no sense.
+    pub fn preview(&self, plan: &Plan) -> Result<Topic, String> {
+        let mut trial = Self::new(self.session, self.topic.clone(), None, self.entries.clone());
+        trial.plan(plan.clone())?;
+        trial.state().into_iter().find(|t| t.id == trial.topic).ok_or("the plan is empty".into())
     }
 
     /// What this reply added, to save with it.
@@ -169,7 +205,9 @@ impl Lesson {
     pub fn run(&mut self, tool: &str, arguments: &str) -> ToolResult {
         let result = match tool {
             "open_topic" => read_arguments(arguments).and_then(|a| self.open(a)),
-            "save_plan" => read_arguments(arguments).and_then(|a| self.plan(a)),
+            "propose_plan" => read_arguments(arguments).and_then(|a| self.propose(a)),
+            "save_proposed_plan" => self.agree(),
+            "save_plan" => read_arguments(arguments).and_then(|a| self.save(a)),
             "record_answer" => read_arguments(arguments).and_then(|a| self.answer(a)),
             "set_level" => read_arguments(arguments).and_then(|a| self.assess(a)),
             "record_misconception" => read_arguments(arguments).and_then(|a| self.mistake(a)),
@@ -184,7 +222,7 @@ impl Lesson {
     pub fn context(&self) -> String {
         let topics = self.state();
         let Some(topic) = topics.iter().find(|t| t.id == self.topic) else {
-            return "No topic is open in this lesson yet.".into();
+            return format!("No topic is open in this lesson yet.{}", self.waiting());
         };
         let mut out = format!("The topic of this lesson: {}\nGoal: {}\n\nConcepts:\n", topic.name, topic.goal);
         let name = |id: &String| topics.iter().flat_map(|t| &t.concepts).find(|c| c.id == *id).map(|c| c.name.as_str());
@@ -222,7 +260,12 @@ impl Lesson {
                 }
             }
         }
-        out
+        out + &self.waiting()
+    }
+
+    fn waiting(&self) -> String {
+        let about = |plan: &Plan| format!("\n\nYou showed the student this plan, and it isn't saved yet:\n\n{}", plan.list());
+        self.proposed.as_ref().map(about).unwrap_or_default()
     }
 
     pub(crate) fn entries(&self) -> &[Entry] {
@@ -288,6 +331,29 @@ impl Lesson {
         })?.id.clone();
         self.concept = None;
         Ok(self.context())
+    }
+
+    fn propose(&mut self, plan: Plan) -> Result<String, String> {
+        self.preview(&plan)?;
+        self.plan = Some(plan);
+        Ok("The student sees it as a graph below your reply. Present it in a few sentences and wait for their agreement.".into())
+    }
+
+    fn agree(&mut self) -> Result<String, String> {
+        if self.plan.is_some() {
+            return Err("the student hasn't seen this plan yet. Finish your reply and wait for their agreement".into());
+        }
+        let plan = self.proposed.clone().ok_or("there is no plan waiting. Show one with propose_plan first")?;
+        let saved = self.plan(plan)?;
+        self.proposed = None;
+        Ok(saved)
+    }
+
+    fn save(&mut self, plan: Plan) -> Result<String, String> {
+        if self.must_propose && !self.state().iter().any(|t| t.id == self.topic) {
+            return Err("this is a new topic. Show the plan with propose_plan, and once the student agrees call save_proposed_plan".into());
+        }
+        self.plan(plan)
     }
 
     fn plan(&mut self, plan: Plan) -> Result<String, String> {
@@ -360,7 +426,7 @@ impl Lesson {
         if events.is_empty() {
             return Ok("Nothing changed, this plan was already saved.".into());
         }
-        self.add(format!("Plan: {title}, {} concepts", plan.concepts.len()), events);
+        self.add(format!("{PLANNED}{title}, {} concepts", plan.concepts.len()), events);
         Ok("Saved.".into())
     }
 
@@ -515,6 +581,33 @@ mod tests {
         assert_eq!(l.added().len(), 7);
         let context = l.context();
         assert!(context.contains("Halving: solid; requires Sorted arrays") && context.contains("Already recorded in this lesson"), "{context}");
+    }
+
+    #[test]
+    fn a_plan_is_shown_before_it_is_saved() {
+        let fresh = || Lesson { must_propose: true, ..Lesson::new(Uuid::now_v7(), String::new(), None, Vec::new()) };
+        let mut l = fresh();
+        assert!(l.run("save_plan", PLAN).contains("propose_plan"));
+        assert!(l.run("save_proposed_plan", "{}").starts_with("Not done"));
+        assert!(l.run("propose_plan", &PLAN.replace(r#"["halving"]"#, r#"["Trees"]"#)).starts_with("Not done"));
+        assert!(l.plan.is_none());
+        assert!(l.run("propose_plan", PLAN).contains("graph"));
+        assert!(l.run("save_proposed_plan", "{}").contains("hasn't seen"));
+        assert!(l.added().is_empty() && l.records.is_empty() && l.topic.is_empty(), "nothing is recorded yet");
+        let shown = l.preview(l.plan.as_ref().unwrap()).unwrap();
+        assert_eq!((shown.id.as_str(), shown.concepts.len()), ("binary-search", 3));
+
+        let mut reply = Message::new(None, crate::session::Role::Assistant, "ok?".into());
+        reply.plan = l.plan.clone();
+        let mut l = fresh();
+        l.proposed = proposed(&[reply.clone(), Message::new(None, crate::session::Role::User, "yes".into())]);
+        assert!(l.context().contains("- Halving; requires Sorted arrays"), "{}", l.context());
+        assert_eq!(l.run("save_proposed_plan", ""), "Saved.");
+        assert_eq!((l.topic.as_str(), l.state()[0].concepts.len()), ("binary-search", 3));
+        assert!(!l.context().contains("isn't saved yet"));
+        let mut saved = Message::new(None, crate::session::Role::Assistant, "go".into());
+        saved.records = l.records.clone();
+        assert!(proposed(&[reply, saved]).is_none());
     }
 
     #[test]

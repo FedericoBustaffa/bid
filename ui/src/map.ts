@@ -47,6 +47,7 @@ export class MapView {
   }
 
   /** `current` is the concept a lesson is on. */
+  /** Returns the size it needs. */
   draw(concepts: Concept[], { selected = "", current = "" }: { selected?: string; current?: string }) {
     const placed = layout(concepts);
     const canvas = make("div", "canvas");
@@ -86,6 +87,7 @@ export class MapView {
     this.box.replaceChildren(frame);
     this.apply();
     if (this.zoom !== null) this.box.scrollTo(scrollLeft, scrollTop);
+    return placed;
   }
 
   fit() {

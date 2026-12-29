@@ -7,6 +7,7 @@
 use crate::{
     coding::{Attempt, Exercise, Workshop},
     exam::Exam,
+    lesson::Plan,
     log,
     material::PageRef,
     provider::Provider,
@@ -90,6 +91,9 @@ pub struct Message {
     /// The concept the lesson is on, if the tutor said which.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub concept: Option<String>,
+    /// The plan this reply proposes. It is saved in the learner memory only once agreed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<Plan>,
     /// Pages of the course files that this reply read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pages: Vec<PageRef>,
@@ -103,7 +107,7 @@ pub struct Recorded {
 
 impl Message {
     pub fn new(parent: Option<Uuid>, role: Role, text: String) -> Self {
-        Self { id: Uuid::now_v7(), parent, time: now(), role, text, provider: None, model: None, effort: None, usage: None, incomplete: None, lesson: None, note: None, files: Vec::new(), exam: None, exercise: None, attempt: None, pictures: Vec::new(), visuals: Vec::new(), records: Vec::new(), concept: None, pages: Vec::new() }
+        Self { id: Uuid::now_v7(), parent, time: now(), role, text, provider: None, model: None, effort: None, usage: None, incomplete: None, lesson: None, note: None, files: Vec::new(), exam: None, exercise: None, attempt: None, pictures: Vec::new(), visuals: Vec::new(), records: Vec::new(), concept: None, plan: None, pages: Vec::new() }
     }
 
     /// Exams go on from each answer, and sent code has its result, so those stay as they are.

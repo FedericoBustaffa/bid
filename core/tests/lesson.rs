@@ -37,6 +37,8 @@ async fn a_real_lesson() {
         println!("\n>>> {said}\n");
         history.push(Message::new(history.last().map(|m| m.id), Role::User, said.into()));
         let mut lesson = Lesson::new(session, topic.clone(), concept.take(), entries.clone());
+        lesson.must_propose = true;
+        lesson.proposed = lesson::proposed(&history);
         let course = std::env::var("COURSE_DIR").ok();
         let folder = std::env::temp_dir().join("bid-lesson-test");
         let mut reading = Reading::new(course.as_ref().map(|c| Material::open(c.as_ref(), folder).unwrap()), linked(), pages.clone());
@@ -60,7 +62,10 @@ async fn a_real_lesson() {
         topic = lesson.topic.clone();
         concept = lesson.concept.clone();
         pages.extend(reading.pages.clone());
-        history.push(Message::new(history.last().map(|m| m.id), Role::Assistant, reply.text));
+        let mut message = Message::new(history.last().map(|m| m.id), Role::Assistant, reply.text);
+        message.plan = lesson.plan.clone();
+        message.records = lesson.records.clone();
+        history.push(message);
     }
     println!("\n=== {}\ncost ${cost:.4}", Lesson::new(session, topic.clone(), None, entries).context());
     assert!(!topic.is_empty(), "no plan was saved");

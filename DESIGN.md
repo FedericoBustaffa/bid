@@ -150,6 +150,9 @@ bid-data/
   each device. Only that note is opened, again at each message so your edits are seen,
   and the app has no way to change it. Its text isn't saved in the session, but the
   tutor's replies may quote it. Reviews don't write in the learner memory.
+- **Plan** (built): in a new lesson the tutor proposes a plan, drawn as a dependency graph in
+  its reply. Nothing is recorded until you agree, and the app refuses to save a new topic
+  that wasn't shown first. A lesson on a known topic starts with that topic's graph.
 - **Lesson map** (built): an overlay with the lesson's topic, the status of each concept
   and the current one highlighted.
 - **Handwriting** (built, Android app not yet): **Handwriting** in a chat shows a QR code.

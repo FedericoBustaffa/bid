@@ -21,7 +21,7 @@ use bid_core::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeSet, HashMap},
     fmt::Display,
     path::{Path, PathBuf},
     sync::{mpsc, Mutex},
@@ -107,7 +107,16 @@ struct Shown {
     exercise: Option<coding::Shown>,
     visuals: Vec<Visual>,
     records: Vec<ShownRecord>,
+    plan: Option<ShownPlan>,
     pages: Vec<PageRef>,
+}
+
+/// The graph of a lesson's topic, under the reply that proposes it or opens it.
+#[derive(Clone, Serialize)]
+struct ShownPlan {
+    topic: Topic,
+    current: Option<String>,
+    proposed: bool,
 }
 
 /// Something the reply added to the learner memory.
@@ -134,10 +143,12 @@ struct Outcome {
 }
 
 fn show(app: &App, messages: &[Message]) -> Result<Vec<Shown>, String> {
-    let undone = match messages.iter().any(|m| !m.records.is_empty()) {
-        true => learner::retracted(&app.events.load().map_err(text)?),
-        false => HashSet::new(),
+    let entries = match messages.iter().any(|m| !m.records.is_empty() || m.lesson.is_some()) {
+        true => app.events.load().map_err(text)?,
+        false => Vec::new(),
     };
+    let undone = learner::retracted(&entries);
+    let mut plans = plans(messages, &entries);
     let last = messages.last();
     let exercise = session::open_exercise(messages);
     // During an exam, what is recorded would say how it is going.
@@ -168,9 +179,30 @@ fn show(app: &App, messages: &[Message]) -> Result<Vec<Shown>, String> {
             exercise: exercise.as_ref().filter(|_| last.is_some_and(|l| l.id == m.id)).map(Exercise::shown),
             visuals: m.visuals.clone(),
             records: if secret { Vec::new() } else { m.records.iter().map(record).collect() },
+            plan: plans.remove(&m.id),
             pages: m.pages.clone(),
         })
         .collect())
+}
+
+/// The graphs to show in a lesson: every plan proposed, or else the topic when it is opened.
+fn plans(messages: &[Message], entries: &[Entry]) -> HashMap<Uuid, ShownPlan> {
+    let mut out = HashMap::new();
+    for m in messages.iter().filter(|m| m.role == Role::Assistant) {
+        let Some(id) = &m.lesson else { continue };
+        let (topic, proposed) = match &m.plan {
+            Some(plan) => (Lesson::new(m.id, id.clone(), None, entries.to_vec()).preview(plan).ok(), true),
+            None if out.is_empty() && !id.is_empty() => (learner::state(entries, learner::now()).into_iter().find(|t| t.id == *id), false),
+            None => continue,
+        };
+        let Some(mut topic) = topic else { continue };
+        let current = lesson::current(&topic, m.concept.as_deref()).filter(|_| !proposed).map(|c| c.id.clone());
+        topic.concepts.iter_mut().for_each(|c| c.history.clear());
+        (topic.misconceptions, topic.questions, topic.review) = Default::default();
+        present(&mut topic);
+        out.insert(m.id, ShownPlan { topic, current, proposed });
+    }
+    out
 }
 
 /// Rendered without the paragraph around it.
@@ -816,6 +848,10 @@ async fn reply(
         Examiner::new(exam, lesson, std::mem::take(&mut workshop))
     });
     let mut lesson = topic.map(|topic| Lesson::new(session, topic, named(&history), entries));
+    if let Some(lesson) = &mut lesson {
+        lesson.must_propose = true;
+        lesson.proposed = lesson::proposed(&history);
+    }
     if examiner.is_some() {
         rules = format!("{rules}\n\n{}", config::PRACTICE);
     } else if lesson.is_some() {
@@ -896,6 +932,7 @@ async fn reply(
         message.lesson = Some(lesson.topic.clone());
         message.records = lesson.records.clone();
         message.concept = lesson.concept.clone();
+        message.plan = lesson.plan.clone();
     }
     if let Some(examiner) = &mut examiner {
         message.exam = Some(examiner.state());
