@@ -7,6 +7,7 @@
   </head>
   <body>
     <nav>
+      <div class="brand"><img src="../src-tauri/icons/icon.svg" alt="" /><span>Break It Down</span></div>
       <button id="new-lesson">New lesson</button>
       <button id="new-exam">New exam</button>
       <button id="new-review">Review a note</button>
@@ -35,7 +36,7 @@
         <button id="model" title="Choose a model"></button>
         <select id="effort" title="How much the model thinks before replying" aria-label="Thinking level" hidden></select>
         <span id="progress"></span>
-        <span id="cost" title="Cost of this chat"></span>
+        <span id="plan" hidden>Using ChatGPT plan · <a href="https://chatgpt.com/settings/usage">Manage usage</a></span>
         <button id="lesson-map-open" title="Show the map of this lesson (Ctrl+M)" aria-expanded="false" hidden>Map</button>
       </header>
       <div id="stage">
@@ -65,6 +66,11 @@
         <textarea id="input" rows="1" placeholder="Ask something" aria-label="Message"></textarea>
         <button id="send">Send</button>
       </form>
+      <footer id="usage" aria-label="Usage of this chat">
+        <span title="Tokens sent to and received from the model in this chat">Tokens <output id="tokens"></output></span>
+        <span title="How much of the model's context the chat fills">Context <meter id="context-meter" min="0" max="1" high="0.8" optimum="0"></meter> <output id="context"></output></span>
+        <span title="Cost of this chat">Cost <output id="cost"></output></span>
+      </footer>
     </main>
 
     <main id="knowledge" hidden>
@@ -96,6 +102,12 @@
       </footer>
       <p id="knowledge-error" role="alert" hidden></p>
     </main>
+
+    <dialog id="welcome">
+      <h2>You're using your ChatGPT plan</h2>
+      <p>Replies from ChatGPT models count against your plan's usage limits, not an API key. You can see and limit that usage in ChatGPT's settings.</p>
+      <div class="row"><button id="welcome-close" class="primary">Got it</button></div>
+    </dialog>
 
     <dialog id="sheet"><div id="sheet-body"></div><div class="row"><button id="sheet-close">Close</button></div></dialog>
 
@@ -157,7 +169,7 @@
           </section>
           <section id="settings-providers" role="tabpanel" aria-labelledby="tab-providers">
             <h2>Providers</h2>
-            <p class="hint">API keys are stored in this computer's keyring and never synced.</p>
+            <p class="hint">API keys and the ChatGPT sign-in are stored in this computer's keyring and never synced.</p>
           <div id="keys"></div>
           </section>
           <section id="settings-folders" role="tabpanel" aria-labelledby="tab-folders">

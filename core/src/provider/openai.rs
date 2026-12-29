@@ -37,6 +37,40 @@ pub(super) fn request(model: &str, effort: Option<&str>, system: &str, history: 
     request
 }
 
+/// The same for a ChatGPT plan, which takes the app's tools only inside a namespace.
+pub(super) fn plan_request(model: &str, effort: Option<&str>, system: &str, history: &[Message], tools: Option<&Value>) -> Value {
+    let mut request = request(model, effort, system, history, tools);
+    if tools.is_some() {
+        let tools = request["tools"].take();
+        request["tools"] = json!([{ "type": "namespace", "name": "tutor", "description": "The tutor's tools.", "tools": tools }]);
+    }
+    request
+}
+
+/// The models of the signed-in account, in the order OpenAI gives them.
+pub(super) fn plan_models(body: &Value) -> Vec<Model> {
+    let models = body["models"].as_array().into_iter().flatten();
+    models
+        .filter(|m| m["visibility"] == "list")
+        .filter_map(|m| {
+            let id = m["slug"].as_str()?;
+            let known = known(id);
+            let (lowest, highest) = known.map_or(("low", "high"), |k| (k.4, k.5));
+            Some(Model {
+                provider: Provider::ChatGPT,
+                id: id.into(),
+                name: m["display_name"].as_str().map_or_else(|| name(id), Into::into),
+                price: None, // the plan pays
+                context: m["context_window"].as_u64(),
+                efforts: levels(lowest, highest),
+                default_effort: known.and_then(|k| k.6).map(Into::into),
+                tools: true,
+                vision: true,
+            })
+        })
+        .collect()
+}
+
 fn parts(text: &str, pictures: &[String]) -> Vec<Value> {
     let mut parts = vec![json!({ "type": "input_text", "text": text })];
     parts.extend(pictures.iter().map(|url| json!({ "type": "input_image", "image_url": url })));
@@ -95,7 +129,7 @@ fn count(usage: &Value, round: &mut Round) {
     let (input, output) = (number(&usage["input_tokens"]), number(&usage["output_tokens"]));
     let (cache_read, cache_write) = (number(&details["cached_tokens"]), number(&details["cache_write_tokens"]));
     round.tokens = Tokens { input: input.saturating_sub(cache_read + cache_write), cache_read, cache_write, output };
-    round.usage = Some(Usage { prompt_tokens: input, completion_tokens: output, cost: None });
+    round.usage = Some(Usage { prompt_tokens: input, completion_tokens: output, ..Default::default() });
 }
 
 pub(super) fn go_on(request: &mut Value, round: Round, results: Vec<ToolResult>) {
@@ -155,6 +189,7 @@ pub(super) fn models(body: &Value) -> Vec<Model> {
                 id: id.into(),
                 name: name(id),
                 price: known.map(|k| (k.1, k.3)),
+                context: None, // the list doesn't say
                 efforts: levels(lowest, highest),
                 default_effort: known.and_then(|k| k.6).map(Into::into),
                 tools: true,
@@ -204,6 +239,22 @@ mod tests {
         assert_eq!((models[0].price, models[0].efforts.len()), (None, 3));
         assert_eq!((models[1].price, models[1].efforts.join(" ")), (Some((2.0, 10.0)), "low medium high xhigh max".into()));
         assert_eq!(models[2].efforts[0], "none");
+    }
+
+    #[test]
+    fn a_plan_gets_its_own_list_and_grouped_tools() {
+        let list = json!({ "models": [
+            { "slug": "gpt-6.2-sol", "display_name": "GPT-6.2 Sol", "visibility": "list" },
+            { "slug": "internal", "visibility": "hide" },
+        ] });
+        let models = plan_models(&list);
+        assert_eq!(models.iter().map(|m| (m.id.as_str(), m.price)).collect::<Vec<_>>(), [("gpt-6.2-sol", None)]);
+        let tools = json!([{ "type": "function", "function": { "name": "look", "parameters": {} } }]);
+        let request = plan_request("gpt-6.2-sol", None, "Teach.", &[], Some(&tools));
+        assert_eq!(request["tools"][0]["type"], "namespace");
+        assert_eq!(request["tools"][0]["tools"][0]["name"], "look");
+        assert_eq!((&request["store"], &request["stream"]), (&json!(false), &json!(true)));
+        assert!(plan_request("gpt-6.2-sol", None, "", &[], None).get("tools").is_none());
     }
 
     #[test]

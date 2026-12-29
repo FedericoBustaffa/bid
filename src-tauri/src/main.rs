@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use bid_core::{
+    chatgpt::{self, Access, Account},
     coding::{self, Exercise, Report, Workshop},
     companion::{self, Network, News, Pairing},
     config::{self, Place, Settings},
@@ -54,6 +55,12 @@ struct App {
     pairing: Mutex<Option<Pairing>>,
     /// The handwriting behind each message, until the app closes.
     pictures: Mutex<HashMap<Uuid, Vec<String>>>,
+    /// The ChatGPT access token. Holding the lock also keeps two refreshes from running.
+    chatgpt: tokio::sync::Mutex<Option<Access>>,
+    /// Set while the browser is signing in.
+    signing_in: Mutex<Option<CancellationToken>>,
+    /// Names this computer to OpenAI.
+    device: String,
 }
 
 #[derive(Serialize)]
@@ -73,6 +80,8 @@ struct KeyState {
     saved: bool,
     variable: Option<&'static str>,
     error: Option<String>,
+    /// ChatGPT: the email that signed in here, if one ever did.
+    account: Option<String>,
 }
 
 /// Sent to the interface as the `sync` event.
@@ -95,9 +104,7 @@ struct Shown {
     provider: Option<Provider>,
     model: Option<String>,
     effort: Option<String>,
-    cost: Option<f64>,
-    /// Shown when the provider doesn't report a cost.
-    tokens: Option<u64>,
+    usage: Option<Usage>,
     incomplete: Option<String>,
     lesson: Option<String>,
     note: Option<String>,
@@ -169,8 +176,7 @@ fn show(app: &App, messages: &[Message]) -> Result<Vec<Shown>, String> {
             provider: m.written_with().map(|(provider, _)| provider),
             model: m.model.clone(),
             effort: m.effort.clone(),
-            cost: m.usage.as_ref().and_then(|u| u.cost),
-            tokens: m.usage.as_ref().filter(|u| u.cost.is_none()).map(|u| u.prompt_tokens + u.completion_tokens),
+            usage: m.usage.clone(),
             incomplete: m.incomplete.clone(),
             lesson: m.lesson.clone(),
             note: m.note.clone(),
@@ -250,8 +256,51 @@ fn environment_key(provider: Provider) -> Option<(&'static str, String)> {
     })
 }
 
+async fn saved_account() -> Result<Option<Account>, String> {
+    let saved = keyring(Provider::ChatGPT, |entry| match entry.get_password() {
+        Ok(saved) => Ok(Some(saved)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(e),
+    })
+    .await?;
+    saved.map(|s| serde_json::from_str(&s).map_err(|_| "The saved ChatGPT sign-in can't be read".to_string())).transpose()
+}
+
+async fn save_account(account: &Account) -> Result<(), String> {
+    let saved = serde_json::to_string(account).map_err(text)?;
+    keyring(Provider::ChatGPT, move |entry| entry.set_password(&saved)).await
+}
+
+/// An access token for the signed-in plan, renewed when the last one runs out.
+async fn plan_token(app: &App) -> Result<Option<String>, String> {
+    let mut held = app.chatgpt.lock().await;
+    if let Some(access) = held.as_ref().filter(|a| a.fresh()) {
+        return Ok(Some(access.token.clone()));
+    }
+    *held = None;
+    let Some(mut account) = saved_account().await?.filter(|a| a.refresh_token.is_some()) else { return Ok(None) };
+    match chatgpt::refresh(chatgpt::AUTH, &mut account).await {
+        Ok(access) => {
+            save_account(&account).await?;
+            let token = access.token.clone();
+            *held = Some(access);
+            Ok(Some(token))
+        }
+        Err(chatgpt::RefreshError::Ended) => {
+            account.refresh_token = None;
+            save_account(&account).await?;
+            Err("Your ChatGPT sign-in has ended. Sign in again in Settings.".into())
+        }
+        Err(chatgpt::RefreshError::Other(e)) => Err(e),
+    }
+}
+
+/// What to sign requests with: a key, or for ChatGPT the plan's token.
 /// A key saved in the app wins over one in the environment.
-async fn api_key(provider: Provider) -> Result<Option<String>, String> {
+async fn api_key(app: &App, provider: Provider) -> Result<Option<String>, String> {
+    if provider == Provider::ChatGPT {
+        return plan_token(app).await;
+    }
     let from_environment = environment_key(provider).map(|(_, key)| key);
     match saved_key(provider).await {
         Ok(saved) => Ok(saved.or(from_environment)),
@@ -260,12 +309,70 @@ async fn api_key(provider: Provider) -> Result<Option<String>, String> {
 }
 
 async fn key_state(provider: Provider) -> KeyState {
+    if provider == Provider::ChatGPT {
+        let (account, error) = match saved_account().await {
+            Ok(account) => (account, None),
+            Err(e) => (None, Some(e)),
+        };
+        let saved = account.as_ref().is_some_and(|a| a.refresh_token.is_some());
+        return KeyState { provider, name: provider.name(), saved, variable: None, error, account: account.map(|a| a.email) };
+    }
     let (saved, error) = match saved_key(provider).await {
         Ok(key) => (key.is_some(), None),
         Err(e) => (false, Some(e)),
     };
     let variable = environment_key(provider).map(|(name, _)| name);
-    KeyState { provider, name: provider.name(), saved, variable, error }
+    KeyState { provider, name: provider.name(), saved, variable, error, account: None }
+}
+
+/// Signs in to ChatGPT in the browser. `other` starts afresh, to use another account.
+#[tauri::command]
+async fn sign_in(handle: AppHandle, app: State<'_, App>, other: bool) -> Result<KeyState, String> {
+    let known = if other { None } else { saved_account().await? };
+    let cancel = CancellationToken::new();
+    if let Some(earlier) = app.signing_in.lock().unwrap().replace(cancel.clone()) {
+        earlier.cancel();
+    }
+    let host = format!("urn:uuid:{}", app.device);
+    let open = |url: &str| handle.opener().open_url(url, None::<&str>).map_err(|e| format!("The browser could not be opened: {e}"));
+    let (account, access) = tokio::select! {
+        _ = cancel.cancelled() => return Err("Sign-in cancelled".into()),
+        done = chatgpt::sign_in(chatgpt::AUTH, &host, known.as_ref(), open) => done?,
+    };
+    let mut held = app.chatgpt.lock().await;
+    save_account(&account).await?;
+    *held = Some(access);
+    drop(held);
+    Ok(key_state(Provider::ChatGPT).await)
+}
+
+#[tauri::command]
+fn cancel_sign_in(app: State<'_, App>) {
+    if let Some(cancel) = app.signing_in.lock().unwrap().take() {
+        cancel.cancel();
+    }
+}
+
+/// Forgets the tokens. The registration stays, to sign in again without a new one.
+#[tauri::command]
+async fn sign_out(app: State<'_, App>) -> Result<KeyState, String> {
+    let mut held = app.chatgpt.lock().await;
+    *held = None;
+    if let Some(mut account) = saved_account().await? {
+        let revoked = chatgpt::revoke(chatgpt::AUTH, &account).await;
+        account.refresh_token = None;
+        save_account(&account).await?;
+        revoked.map_err(|e| format!("Signed out here, but OpenAI was not told: {e}. You can disconnect the app in ChatGPT's settings."))?;
+    }
+    drop(held);
+    Ok(key_state(Provider::ChatGPT).await)
+}
+
+fn missing(provider: Provider, otherwise: &str) -> String {
+    match provider {
+        Provider::ChatGPT => format!("Sign in with ChatGPT in Settings, {otherwise}."),
+        _ => format!("Add your {} API key in Settings, {otherwise}.", provider.name()),
+    }
 }
 
 #[tauri::command]
@@ -399,8 +506,8 @@ async fn open_session(app: State<'_, App>, session: Uuid) -> Result<Vec<Shown>, 
 
 #[tauri::command]
 async fn models(app: State<'_, App>, provider: Provider) -> Result<Vec<Model>, String> {
-    let key = api_key(provider).await?;
-    let key = key.ok_or(format!("Add your {} API key in Settings to use its models.", provider.name()))?;
+    let key = api_key(&app, provider).await?;
+    let key = key.ok_or_else(|| missing(provider, "to use its models"))?;
     app.clients[&provider].models(Some(&key)).await
 }
 
@@ -700,7 +807,7 @@ fn unpair(app: State<'_, App>) {
 #[tauri::command]
 async fn read_handwriting(app: State<'_, App>, choice: Settings, picture: String) -> Result<Handwriting, String> {
     let Settings { provider, model, effort } = choice;
-    let key = api_key(provider).await?.ok_or(format!("Add your {} API key in Settings, or choose another model.", provider.name()))?;
+    let key = api_key(&app, provider).await?.ok_or_else(|| missing(provider, "or choose another model"))?;
     handwriting::read(&app.clients[&provider], &key, &model, effort.as_deref(), picture).await
 }
 
@@ -743,8 +850,7 @@ async fn send(
     ask: Ask,
     updates: Channel<Update>,
 ) -> Result<Outcome, String> {
-    let name = choice.provider.name();
-    let key = api_key(choice.provider).await?.ok_or(format!("Add your {name} API key in Settings, or choose another model."))?;
+    let key = api_key(&app, choice.provider).await?.ok_or_else(|| missing(choice.provider, "or choose another model"))?;
     let new = session.is_none();
     let session = session.unwrap_or_else(Uuid::now_v7);
 
@@ -977,7 +1083,7 @@ fn main() {
             let device = config::device_id(&local)?;
             app.manage(App {
                 store: Store::new(&data, device.clone()),
-                events: Events::new(&data, device),
+                events: Events::new(&data, device.clone()),
                 clients,
                 sync: Sync::new(&data),
                 settings: Mutex::new(Settings::load(&data)?),
@@ -985,6 +1091,9 @@ fn main() {
                 trials: Mutex::default(),
                 pairing: Mutex::default(),
                 pictures: Mutex::default(),
+                chatgpt: Default::default(),
+                signing_in: Mutex::default(),
+                device,
                 data,
                 local,
                 cache,
@@ -992,7 +1101,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            start, sync_now, set_repository, current_choice, sessions, open_session, rename_session, search_sessions, export_session, delete_session, fonts, models, set_choice, set_key, open_link, stop, send, run_code, visual_tried, save_visual, networks, pair, unpair, read_handwriting, preview,
+            start, sync_now, set_repository, current_choice, sessions, open_session, rename_session, search_sessions, export_session, delete_session, fonts, models, set_choice, set_key, sign_in, cancel_sign_in, sign_out, open_link, stop, send, run_code, visual_tried, save_visual, networks, pair, unpair, read_handwriting, preview,
             knowledge, sheet, correct, undo, import_learning, lesson_map, folder_state, set_folder, find_files, page_picture
         ])
         .run(tauri::generate_context!())

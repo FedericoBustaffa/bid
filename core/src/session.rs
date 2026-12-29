@@ -35,6 +35,10 @@ pub struct Usage {
     pub prompt_tokens: u64,
     #[serde(default)]
     pub completion_tokens: u64,
+    /// How full the model's context was after its last request. The counts above add up
+    /// every request of a reply that used tools, so they can't tell.
+    #[serde(default)]
+    pub context: u64,
     /// In US dollars, from the provider or worked out from its prices.
     #[serde(default)]
     pub cost: Option<f64>,

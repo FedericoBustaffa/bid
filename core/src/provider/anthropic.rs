@@ -120,7 +120,7 @@ fn count(usage: &Value, round: &mut Round) {
             *count = n;
         }
     }
-    round.usage = Some(Usage { prompt_tokens: t.input + t.cache_read + t.cache_write, completion_tokens: t.output, cost: None });
+    round.usage = Some(Usage { prompt_tokens: t.input + t.cache_read + t.cache_write, completion_tokens: t.output, ..Default::default() });
 }
 
 pub(super) fn go_on(request: &mut Value, round: Round, results: Vec<ToolResult>) {
@@ -189,6 +189,7 @@ pub(super) fn models(body: &Value) -> Vec<Model> {
                 id: id.into(),
                 name: m["display_name"].as_str().unwrap_or(id).into(),
                 price: price(id).map(|p| (p.input, p.output)),
+                context: m["max_input_tokens"].as_u64(),
                 efforts,
                 default_effort: None,
                 tools: true,

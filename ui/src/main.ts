@@ -17,11 +17,11 @@ interface Progress { reached: number; total: number; finished: boolean }
 interface Recorded { html: string; entries: string[]; undone: boolean }
 interface Plan { topic: Topic; current: string | null; proposed: boolean }
 interface Hit extends Summary { message: string | null; around: string }
-interface Shown { id: string; source: string; editable: boolean; role: "user" | "assistant"; html: string; provider: Provider | null; model: string | null; effort: string | null; cost: number | null; tokens: number | null; incomplete: string | null; lesson: string | null; note: string | null; files: string[]; exam: Progress | null; exercise: Exercise | null; visuals: Visual[]; records: Recorded[]; plan: Plan | null; pages: PageRef[] }
-type Provider = "openrouter" | "google" | "openai" | "anthropic";
+interface Shown { id: string; source: string; editable: boolean; role: "user" | "assistant"; html: string; provider: Provider | null; model: string | null; effort: string | null; usage: Usage | null; incomplete: string | null; lesson: string | null; note: string | null; files: string[]; exam: Progress | null; exercise: Exercise | null; visuals: Visual[]; records: Recorded[]; plan: Plan | null; pages: PageRef[] }
+type Provider = "openrouter" | "google" | "openai" | "anthropic" | "chatgpt";
 interface Choice { provider: Provider; model: string; effort?: string | null }
-interface Model { provider: Provider; id: string; name: string; price: [number, number] | null; efforts: string[]; default_effort: string | null; tools: boolean; vision: boolean }
-interface KeyState { provider: Provider; name: string; saved: boolean; variable: string | null; error: string | null }
+interface Model { provider: Provider; id: string; name: string; price: [number, number] | null; efforts: string[]; default_effort: string | null; tools: boolean; vision: boolean; context: number | null }
+interface KeyState { provider: Provider; name: string; saved: boolean; variable: string | null; error: string | null; account: string | null }
 interface Start { sessions: Summary[]; choice: Choice; keys: KeyState[]; repository: string | null }
 interface SyncState { running: boolean; error: string | null; received: boolean }
 type Update = { kind: "started"; session: string; messages: Shown[] } | { kind: "text"; html: string } | { kind: "try"; visual: Visual };
@@ -44,7 +44,7 @@ const blank = (lesson: string | null = null, note: string | null = null, exam = 
 let chat = blank();
 /** Chats with a reply on its way, which go on while another one is open. */
 const busy = new Map<string, Chat>();
-const providerNames: Record<Provider, string> = { openrouter: "OpenRouter", google: "Google", openai: "OpenAI", anthropic: "Anthropic" };
+const providerNames: Record<Provider, string> = { openrouter: "OpenRouter", google: "Google", openai: "OpenAI", anthropic: "Anthropic", chatgpt: "ChatGPT" };
 const models = new Map<Provider, Model[]>();
 /** The list open in the picker. */
 let tab: Provider = "openrouter";
@@ -124,12 +124,6 @@ function draw() {
   if (exercise && chat.id) list.append(exercisePanel(exercise, chat.id, chat.live !== null, (code) => send(input.value.trim(), code)));
   const progress = chat.messages.at(-1)?.exam;
   $("progress").textContent = !progress?.total ? "" : progress.finished ? "Exam finished" : `Topic ${progress.reached} of ${progress.total}`;
-  const cost = chat.messages.reduce((sum, m) => sum + (m.cost ?? 0), 0);
-  const tokens = chat.messages.reduce((sum, m) => sum + (m.tokens ?? 0), 0);
-  $("cost").textContent = [
-    cost && `$${cost.toFixed(cost < 0.01 ? 4 : 2)}`,
-    tokens && `${tokens.toLocaleString("en")} tokens`,
-  ].filter(Boolean).join(" + ");
   drawChoice();
   drawState();
   drawLinked();
@@ -617,7 +611,7 @@ function total(papers: Paper[]): Usage | null {
   const all = papers.map((p) => p.usage).filter((u) => u !== null);
   if (!all.length) return null;
   const sum = (of: (u: Usage) => number) => all.reduce((s, u) => s + of(u), 0);
-  return { prompt_tokens: sum((u) => u.prompt_tokens), completion_tokens: sum((u) => u.completion_tokens), cost: all.every((u) => u.cost === null) ? null : sum((u) => u.cost ?? 0) };
+  return { prompt_tokens: sum((u) => u.prompt_tokens), completion_tokens: sum((u) => u.completion_tokens), context: 0, cost: all.every((u) => u.cost === null) ? null : sum((u) => u.cost ?? 0) };
 }
 
 function fail(e: unknown) {
@@ -650,6 +644,8 @@ function drawChoice() {
   const known = currentModel();
   const name = known?.name ?? model;
   $("model").textContent = `${providerNames[provider]} · ${name}`;
+  $("plan").hidden = provider !== "chatgpt";
+  drawUsage();
 
   const select = $<HTMLSelectElement>("effort");
   select.hidden = !known?.efforts.length;
@@ -662,6 +658,36 @@ function drawChoice() {
     ...known.efforts.map((e) => new Option(`Thinking: ${effortName(e)}`, e)),
   );
   select.value = chat.choice.effort ?? "";
+}
+
+const count = (n: number) => n.toLocaleString("en", { notation: n < 10_000 ? "standard" : "compact", maximumFractionDigits: 1 });
+
+/** The bar at the bottom: what this chat used and cost, and how full the model's context is. */
+function drawUsage() {
+  const used = chat.messages.map((m) => m.usage).filter((u) => u !== null);
+  const sum = (of: (u: Usage) => number) => used.reduce((s, u) => s + of(u), 0);
+  $("tokens").textContent = `${count(sum((u) => u.prompt_tokens))} in · ${count(sum((u) => u.completion_tokens))} out`;
+
+  // Replies saved before this was recorded don't say.
+  const context = chat.messages.findLast((m) => m.role === "assistant" && m.usage)?.usage?.context || 0;
+  const limit = currentModel()?.context || 0;
+  const share = limit ? context / limit : 0;
+  const full = share && share < 0.01 ? "<1%" : `${Math.round(share * 100)}%`;
+  $("context").textContent = !chat.messages.length ? (limit ? `0 / ${count(limit)}` : "—")
+    : !context ? "—" : limit ? `${count(context)} / ${count(limit)} (${full})` : count(context);
+  const meter = $<HTMLMeterElement>("context-meter");
+  meter.hidden = !limit;
+  meter.value = share;
+
+  // Some providers report no prices: say so rather than show too little as the total.
+  // What a ChatGPT plan paid for has no price of its own.
+  const paid = chat.messages.filter((m) => m.usage && !(m.provider === "chatgpt" && m.usage.cost === null)).map((m) => m.usage!);
+  const planned = used.length > paid.length || (!used.length && chat.choice.provider === "chatgpt");
+  const priced = paid.filter((u) => u.cost !== null);
+  const cost = priced.reduce((s, u) => s + u.cost!, 0);
+  const money = `$${cost.toFixed(cost && cost < 0.01 ? 4 : 2)}`;
+  const rest = priced.length === paid.length ? money : priced.length ? `${money} + unpriced` : "not reported";
+  $("cost").textContent = !planned ? rest : paid.length ? `${rest} + ChatGPT plan` : "ChatGPT plan";
 }
 
 const effortName = (effort: string) => ({ none: "off", xhigh: "very high" })[effort] ?? effort;
@@ -713,7 +739,9 @@ async function showTab(provider: Provider) {
     button.onclick = () => showTab(p);
     return button;
   }));
-  $("model-note").textContent = provider === "google"
+  $("model-note").textContent = provider === "chatgpt"
+    ? "These count against your ChatGPT plan's usage limits."
+    : provider === "google"
     ? "Google does not report prices."
     : "Prices are dollars per million tokens, input / output."
       + (provider === "openrouter" ? "" : ` ${providerNames[provider]} does not report them: these, and the cost of a chat, use its list of December 2026.`);
@@ -732,6 +760,7 @@ function drawKeys(keys: KeyState[]) {
 }
 
 function keyForm(state: KeyState): HTMLElement {
+  if (state.provider === "chatgpt") return planForm(state);
   const form = element("form", "key") as HTMLFormElement;
   const label = element("label", "", `${state.name} API key`) as HTMLLabelElement;
   const field = document.createElement("input");
@@ -763,6 +792,53 @@ function keyForm(state: KeyState): HTMLElement {
   };
   form.append(label, row, note);
   return form;
+}
+
+/** Signing in with a ChatGPT plan, in the place where the others take a key. */
+function planForm(state: KeyState, problem = ""): HTMLElement {
+  const box = element("div", "key");
+  const row = element("div", "field");
+  const note = element("p", "hint", problem || state.error || (
+    state.saved ? `Signed in${state.account ? ` as ${state.account}` : ""}.`
+    : "Use your ChatGPT plan instead of an API key."));
+  const redraw = (next: KeyState, problem = "") => {
+    models.delete("chatgpt"); // each account has its own
+    box.replaceWith(planForm(next, problem));
+    drawChoice();
+  };
+  const signIn = async (other: boolean) => {
+    const cancel = element("button", "", "Cancel") as HTMLButtonElement;
+    cancel.onclick = () => invoke("cancel_sign_in").catch(fail);
+    row.replaceChildren(cancel);
+    note.textContent = "Finish signing in in your browser…";
+    try {
+      const next = await invoke<KeyState>("sign_in", { other });
+      redraw(next);
+      loadModels("chatgpt").catch(fail);
+      if (!localStorage.getItem("welcomed")) $<HTMLDialogElement>("welcome").showModal();
+    } catch (e) {
+      redraw(state, String(e));
+    }
+  };
+  const button = (label: string, action: () => void, className = "") => {
+    const node = element("button", className, label) as HTMLButtonElement;
+    node.onclick = action;
+    row.append(node);
+  };
+  if (state.saved) {
+    button("Sign out", async () => {
+      try {
+        redraw(await invoke<KeyState>("sign_out"));
+      } catch (e) {
+        redraw({ ...state, saved: false }, String(e));
+      }
+    });
+  } else {
+    button("Continue with ChatGPT", () => signIn(false), "primary");
+    if (state.account !== null) button("Use another account", () => signIn(true));
+  }
+  box.append(element("strong", "", "ChatGPT plan"), row, note);
+  return box;
 }
 
 let lastSync = 0;
@@ -1060,6 +1136,8 @@ document.addEventListener("keydown", (event) => {
     drawLessonMap($("lesson-map").hidden === true).catch(fail);
   }
 });
+$("welcome-close").onclick = () => $<HTMLDialogElement>("welcome").close();
+$<HTMLDialogElement>("welcome").onclose = () => localStorage.setItem("welcomed", "yes");
 $("page-close").onclick = () => $<HTMLDialogElement>("page").close();
 for (const dialog of [modelsDialog, settingsDialog, manageDialog, $<HTMLDialogElement>("page"), finder]) {
   dialog.onclick = (event) => { if (event.target === dialog) dialog.close(); };

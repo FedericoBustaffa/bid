@@ -26,6 +26,10 @@ and `~/Library/Application Support` on macOS. API keys are in
 the system keyring, or in `OPENROUTER_API_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY`
 and `ANTHROPIC_API_KEY`.
 
+Instead of an OpenAI key you can use your ChatGPT plan: Settings, Providers, Continue with
+ChatGPT. It is OpenAI's [sign-in for open-source and locally run apps](https://developers.openai.com/siwc/token-sharing-open-source),
+still a preview, and replies count against the plan's usage limits. It needs the system keyring.
+
 Lessons, exams and note reviews can use your course PDFs: choose their folder in Settings, or
 set `COURSE_DIR`. To review notes, choose your Obsidian vault there too. Both are only read.
 

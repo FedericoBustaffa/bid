@@ -176,6 +176,8 @@ bid-data/
     can't show the camera, the phone's camera app is used, which may keep a copy.
   - Next: a small Android app for the tablet that knows the computer's certificate, because
     the browser warns about it.
+- **ChatGPT plan** (built): OpenAI's sign-in for open-source and local apps, as a provider of its
+  own next to the API key. Requests go to the Responses API with the plan's token.
 - **Providers:** API keys of OpenRouter, Google, OpenAI and Anthropic (built). OpenAI is used
   through its Responses API without storing chats there, Anthropic through its Messages API. The
   last two don't report prices, so the app has their price lists of December 2026. Each chat keeps

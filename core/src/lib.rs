@@ -1,5 +1,6 @@
 //! Everything the tutor does that doesn't need a window.
 
+pub mod chatgpt;
 pub mod coding;
 pub mod config;
 pub mod exam;

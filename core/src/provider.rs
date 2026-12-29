@@ -19,10 +19,12 @@ pub enum Provider {
     Google,
     OpenAI,
     Anthropic,
+    /// OpenAI again, paid by a ChatGPT plan: signed in, without a key.
+    ChatGPT,
 }
 
 impl Provider {
-    pub const ALL: [Provider; 4] = [Provider::OpenRouter, Provider::Google, Provider::OpenAI, Provider::Anthropic];
+    pub const ALL: [Provider; 5] = [Provider::OpenRouter, Provider::Google, Provider::OpenAI, Provider::Anthropic, Provider::ChatGPT];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -30,6 +32,7 @@ impl Provider {
             Provider::Google => "Google",
             Provider::OpenAI => "OpenAI",
             Provider::Anthropic => "Anthropic",
+            Provider::ChatGPT => "ChatGPT",
         }
     }
 
@@ -37,7 +40,7 @@ impl Provider {
         match self {
             Provider::OpenRouter => "https://openrouter.ai/api/v1",
             Provider::Google => "https://generativelanguage.googleapis.com/v1beta",
-            Provider::OpenAI => "https://api.openai.com/v1",
+            Provider::OpenAI | Provider::ChatGPT => "https://api.openai.com/v1",
             Provider::Anthropic => "https://api.anthropic.com/v1",
         }
     }
@@ -49,6 +52,7 @@ impl Provider {
             Provider::Google => &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
             Provider::OpenAI => &["OPENAI_API_KEY"],
             Provider::Anthropic => &["ANTHROPIC_API_KEY"],
+            Provider::ChatGPT => &[],
         }
     }
 
@@ -56,7 +60,7 @@ impl Provider {
         match self {
             Provider::OpenRouter => "chat/completions",
             Provider::Google => "openai/chat/completions",
-            Provider::OpenAI => "responses",
+            Provider::OpenAI | Provider::ChatGPT => "responses",
             Provider::Anthropic => "messages",
         }
     }
@@ -120,6 +124,8 @@ pub struct Model {
     pub name: String,
     /// US dollars per million tokens, input and output, when known.
     pub price: Option<(f64, f64)>,
+    /// How many tokens fit in a request, when the provider says.
+    pub context: Option<u64>,
     /// Thinking levels to choose from, lowest first. Empty when there is no choice.
     pub efforts: Vec<String>,
     pub default_effort: Option<String>,
@@ -134,7 +140,7 @@ impl Client {
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(15))
             // OpenAI may send nothing while a model thinks.
-            .read_timeout(Duration::from_secs(if provider == Provider::OpenAI { 600 } else { 120 }))
+            .read_timeout(Duration::from_secs(if matches!(provider, Provider::OpenAI | Provider::ChatGPT) { 600 } else { 120 }))
             .build()
             .map_err(|e| e.to_string())?;
         Ok(Self { http, provider, base: base.into() })
@@ -146,6 +152,7 @@ impl Client {
             Provider::OpenRouter => self.openrouter_models().await,
             Provider::Google => self.google_models(key.unwrap_or_default()).await,
             Provider::OpenAI => Ok(openai::models(&self.list("models", key.unwrap_or_default()).await?)),
+            Provider::ChatGPT => Ok(openai::plan_models(&self.list("models", key.unwrap_or_default()).await?)),
             Provider::Anthropic => Ok(anthropic::models(&self.list("models?limit=1000", key.unwrap_or_default()).await?)),
         }
     }
@@ -183,6 +190,7 @@ impl Client {
                     id: id.into(),
                     name: m["displayName"].as_str().unwrap_or(id).into(),
                     price: None,
+                    context: m["inputTokenLimit"].as_u64(),
                     efforts: if m["thinking"] == json!(true) { google_efforts(id) } else { Vec::new() },
                     default_effort: None,
                     tools: true,
@@ -216,6 +224,7 @@ impl Client {
                     id: id.into(),
                     name: m["name"].as_str().unwrap_or(id).into(),
                     price: Some((price(m, "prompt"), price(m, "completion"))),
+                    context: m["context_length"].as_u64(),
                     efforts: openrouter_efforts(&m["reasoning"]),
                     default_effort: m["reasoning"]["default_effort"].as_str().map(Into::into),
                     tools: m["supported_parameters"].as_array().is_some_and(|all| all.contains(&json!("tools"))),
@@ -262,6 +271,7 @@ impl Client {
         let list = tools.as_ref().map(|t| t.list);
         let mut request = match self.provider {
             Provider::OpenAI => openai::request(model, effort, system, history, list),
+            Provider::ChatGPT => openai::plan_request(model, effort, system, history, list),
             Provider::Anthropic => anthropic::request(model, effort, system, history, list),
             _ => self.request(model, effort, system, history, list),
         };
@@ -278,7 +288,7 @@ impl Client {
                 last.text += "\n\nOnce you are done with the tools, write your whole reply to the student, who won't see what you wrote before using them.";
             }
             match self.provider {
-                Provider::OpenAI => openai::go_on(&mut request, round, results),
+                Provider::OpenAI | Provider::ChatGPT => openai::go_on(&mut request, round, results),
                 Provider::Anthropic => anthropic::go_on(&mut request, round, results),
                 _ => go_on(&mut request, round, results),
             }
@@ -329,7 +339,9 @@ impl Client {
         let status = response.status().as_u16();
         if status != 200 {
             let body: Value = response.json().await.unwrap_or_default();
-            return Err(self.explain(status, error_in(&body)));
+            let detail = json!({ "message": body["detail"] });
+            let error = error_in(&body);
+            return Err(self.explain(status, if error.is_null() { &detail } else { error }));
         }
 
         let mut chunks = response.bytes_stream();
@@ -358,7 +370,7 @@ impl Client {
                 };
                 let shown = round.text.clone();
                 let read = match self.provider {
-                    Provider::OpenAI => openai::read(&event, &mut round),
+                    Provider::OpenAI | Provider::ChatGPT => openai::read(&event, &mut round),
                     Provider::Anthropic => anthropic::read(&event, &mut round),
                     _ => read(&event, &mut round),
                 };
@@ -382,6 +394,7 @@ impl Client {
             let total = reply.usage.get_or_insert_default();
             total.prompt_tokens += used.prompt_tokens;
             total.completion_tokens += used.completion_tokens;
+            total.context = used.prompt_tokens + used.completion_tokens;
             total.cost = match (total.cost, used.cost) {
                 (None, None) => None,
                 (a, b) => Some(a.unwrap_or(0.0) + b.unwrap_or(0.0)),
@@ -405,6 +418,9 @@ impl Client {
         let name = self.provider.name();
         let detail = error["message"].as_str().unwrap_or("no details given");
         match code {
+            _ if error["code"] == "subscription_sharing_usage_limit_exceeded" => "You reached your ChatGPT plan's usage limit. See Manage usage, or choose another model.".into(),
+            _ if error["code"] == "subscription_sharing_user_not_eligible" => "This ChatGPT account can't use its plan in other apps".into(),
+            401 if self.provider == Provider::ChatGPT => format!("OpenAI did not accept the sign-in ({detail}). Sign in again in Settings."),
             _ if error["code"] == "insufficient_quota" || detail.contains("credit balance") => format!("Not enough {name} credit ({detail})"),
             401 | 403 => format!("{name} rejected the API key ({detail}). Check it in Settings."),
             400 if detail.contains("API key") => format!("{name} rejected the API key. Check it in Settings."),
