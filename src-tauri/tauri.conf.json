@@ -11,7 +11,7 @@
     "beforeBuildCommand": "npm run build"
   },
   "app": {
-    "windows": [{ "title": "Break It Down", "width": 1100, "height": 760, "minWidth": 560, "minHeight": 400 }],
+    "windows": [{ "title": "Break It Down", "decorations": false, "shadow": true, "width": 1100, "height": 760, "minWidth": 560, "minHeight": 400 }],
     "security": {
       "csp": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; frame-src visual: http://visual.localhost; connect-src ipc: http://ipc.localhost",
       "dangerousDisableAssetCspModification": ["style-src"]

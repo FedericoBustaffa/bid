@@ -1,5 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { closeKnowledge, onOpenSession, onStudy, openKnowledge, refreshKnowledge } from "./knowledge";
 import { exercisePanel, type Exercise } from "./exercise";
 import { drawPairing, drawPapers, forgetChat, keptChat, notReady, startHandwriting, type Paper, type Usage } from "./handwriting";
@@ -509,6 +510,15 @@ function showSidebar(show: boolean) {
 const sidebarShown = () => !document.querySelector("nav")!.hidden;
 for (const button of document.querySelectorAll<HTMLElement>(".nav-toggle")) button.onclick = () => showSidebar(!sidebarShown());
 showSidebar(localStorage.getItem("sidebar") !== "hidden");
+
+/** The window has no frame of its own, so its buttons are drawn here. */
+const frame = getCurrentWindow();
+document.querySelector<HTMLElement>("#win-min")!.onclick = () => void frame.minimize();
+document.querySelector<HTMLElement>("#win-max")!.onclick = () => void frame.toggleMaximize();
+document.querySelector<HTMLElement>("#win-close")!.onclick = () => void frame.close();
+const showMaximized = async () => document.body.classList.toggle("maximized", await frame.isMaximized());
+void frame.onResized(showMaximized);
+void showMaximized();
 
 /** Opens a chat at its end, or at a message. */
 async function open(id: string, message: string | null = null) {

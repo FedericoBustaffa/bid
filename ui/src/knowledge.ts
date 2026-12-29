@@ -2,14 +2,12 @@ import { invoke } from "@tauri-apps/api/core";
 import { html, label, make, MapView, names, type Concept, type Status, type Topic, type Moment } from "./map";
 
 
-const DAY = 86_400_000;
-/** How far ahead the timeline goes, to show what fades without review. */
-const AHEAD = 180;
-
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const view = $("knowledge");
-const when = $<HTMLInputElement>("when");
+const order = $<HTMLSelectElement>("order");
+order.value = localStorage.getItem("topic-order") ?? "used-down";
 let topics: Topic[] = [];
+/** Empty while the topics are shown as tiles. */
 let topicId = "";
 let selected = "";
 let latestRequest = 0;
@@ -20,11 +18,10 @@ const map = new MapView($("map"), (id) => {
 
 /** Opens on a concept, if given. */
 export async function openKnowledge(topic = "", concept = "") {
-  if (topic) [topicId, selected] = [topic, concept];
+  [topicId, selected] = [topic, concept];
   map.fit();
   view.hidden = false;
   $("chat").hidden = true;
-  when.value = "0";
   await load();
 }
 
@@ -44,23 +41,15 @@ export async function refreshKnowledge() {
   if (!view.hidden) await load();
 }
 
-/** The slider counts days from today. */
-const moment = () => Date.now() + Number(when.value) * DAY;
 const date = (time: number) => new Date(time).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
 
 async function load() {
   const request = ++latestRequest;
   try {
-    const result = await invoke<{ topics: Topic[]; first: number | null }>("knowledge", { at: moment() });
-    if (request !== latestRequest) return; // the slider moved on
+    const result = await invoke<{ topics: Topic[]; first: number | null }>("knowledge", { at: Date.now() });
+    if (request !== latestRequest) return; // a newer answer is on its way
     topics = result.topics;
-    const empty = result.first === null;
-    $("empty").hidden = !empty;
-    $("study").hidden = $("timeline").hidden = $("topic").hidden = $("zoom").hidden = empty;
-    if (result.first !== null) {
-      when.min = String(Math.floor((result.first - Date.now()) / DAY));
-      when.max = String(AHEAD);
-    }
+    $("empty").hidden = result.first !== null;
     showError(null);
     draw();
   } catch (e) {
@@ -73,23 +62,73 @@ function showError(e: unknown) {
   $("knowledge-error").textContent = e === null ? "" : String(e);
 }
 
+/** When a topic began: its oldest trace. */
+function began(topic: Topic) {
+  const times = [...topic.concepts.flatMap((c) => c.history), ...topic.questions].map((m) => m.time).concat(topic.misconceptions.map((m) => m.time));
+  return times.length ? Math.min(...times) : topic.last;
+}
+
+const counted = (topic: Topic, status: Status) => topic.concepts.filter((c) => !c.goal && c.status === status).length;
+
+function sorted() {
+  const [by, way] = order.value.split("-");
+  const key = (t: Topic) => (by === "name" ? t.name.toLowerCase() : by === "made" ? began(t) : t.last);
+  const up = (a: Topic, b: Topic) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0);
+  return topics.toSorted((a, b) => (way === "up" ? up(a, b) : up(b, a)));
+}
+
 function draw() {
-  const days = Number(when.value);
-  $("when-label").textContent = date(moment()) + (days === 0 ? " (today)" : days > 0 ? " (without review)" : "");
-  const topic = topics.find((t) => t.id === topicId) ?? topics[0];
-  // On a date before this topic began, keep it chosen for when the slider returns.
-  if (!topicId && topic) topicId = topic.id;
-  $("topic").replaceChildren(...topics.map((t) => new Option(t.name, t.id, false, t === topic)));
+  const empty = $("empty").hidden === false;
+  const topic = topics.find((t) => t.id === topicId);
+  const tiles = !topic && !empty;
+  $("tiles").hidden = !tiles;
+  $("study").hidden = !topic;
+  $("back").hidden = $("topic-name").hidden = !topic;
+  order.hidden = !tiles;
+  $("zoom").hidden = !topic;
   $("counts").textContent = "";
+  $("topic-name").textContent = topic?.name ?? "";
   if (!topic) {
     map.clear();
     $("detail").replaceChildren();
+    if (tiles) {
+      $("counts").textContent = `${topics.length} ${topics.length === 1 ? "topic" : "topics"}`;
+      drawTiles();
+    }
     return;
   }
-  const count = (s: Status) => topic.concepts.filter((c) => !c.goal && c.status === s).length;
-  $("counts").textContent = (Object.keys(names) as Status[]).filter(count).map((s) => `${count(s)} ${names[s]}`).join(" · ");
+  $("counts").textContent = (Object.keys(names) as Status[]).filter((s) => counted(topic, s)).map((s) => `${counted(topic, s)} ${names[s]}`).join(" · ");
   map.draw(topic.concepts, { selected });
   drawDetail(topic);
+}
+
+/** The topics as a collage: a square each, with what is known about it at a glance. */
+function drawTiles() {
+  $("tiles").replaceChildren(...sorted().map((topic) => {
+    const tile = make("button", "tile");
+    const total = topic.concepts.filter((c) => !c.goal).length;
+    const bar = make("span", "bar");
+    bar.append(...(Object.keys(names) as Status[]).filter((s) => counted(topic, s)).map((s) => {
+      const part = make("span", "");
+      part.dataset.status = s;
+      part.style.flexGrow = String(counted(topic, s));
+      return part;
+    }));
+    const done = counted(topic, "solid");
+    tile.append(
+      make("strong", "", topic.name),
+      make("span", "goal", topic.goal),
+      bar,
+      make("small", "", `${total} ${total === 1 ? "concept" : "concepts"}${total ? ` · ${done} solid` : ""}`),
+      make("small", "", `Started ${date(began(topic))} · used ${date(topic.last)}`),
+    );
+    tile.onclick = () => {
+      [topicId, selected] = [topic.id, ""];
+      map.fit();
+      draw();
+    };
+    return tile;
+  }));
 }
 
 function drawDetail(topic: Topic) {
@@ -118,8 +157,7 @@ function conceptDetail(topic: Topic, concept: Concept): HTMLElement[] {
   out.push(make("h3", "", "Evidence"));
   if (!concept.history.length) out.push(make("p", "hint", "Nothing recorded."));
   out.push(...moments(concept.history));
-  // Corrections are about now, not about the date on the slider.
-  if (Number(when.value) === 0 && !concept.goal) {
+  if (!concept.goal) {
     const row = make("div", "row");
     row.append(correction("I know this", concept, "known"), correction("I'm shaky on this", concept, "shaky"));
     out.push(make("h3", "", "Not right?"), row);
@@ -194,12 +232,12 @@ $("zoom-in").onclick = () => map.zoomBy(1.25);
 $("zoom-out").onclick = () => map.zoomBy(0.8);
 $("zoom-fit").onclick = () => map.fit();
 
-when.oninput = load;
-$("today").onclick = () => { when.value = "0"; load(); };
-$("topic").onchange = () => {
-  topicId = $<HTMLSelectElement>("topic").value;
-  selected = "";
-  map.fit();
+order.onchange = () => {
+  localStorage.setItem("topic-order", order.value);
+  draw();
+};
+$("back").onclick = () => {
+  [topicId, selected] = ["", ""];
   draw();
 };
 $("sheet-close").onclick = () => $<HTMLDialogElement>("sheet").close();

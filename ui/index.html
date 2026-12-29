@@ -6,8 +6,15 @@
     <link rel="stylesheet" href="./src/style.css" />
   </head>
   <body>
+    <div id="titlebar" data-tauri-drag-region>
+      <div class="brand" data-tauri-drag-region><img src="../src-tauri/icons/icon.svg" alt="" /><span>Break It Down</span></div>
+      <div id="window-controls">
+        <button id="win-min" title="Minimize" aria-label="Minimize"><svg viewBox="0 0 10 10"><path d="M0 5h10" /></svg></button>
+        <button id="win-max" title="Maximize" aria-label="Maximize"><svg viewBox="0 0 10 10"><rect x=".5" y=".5" width="9" height="9" /></svg></button>
+        <button id="win-close" title="Close" aria-label="Close"><svg viewBox="0 0 10 10"><path d="M0 0l10 10M10 0L0 10" /></svg></button>
+      </div>
+    </div>
     <nav>
-      <div class="brand"><img src="../src-tauri/icons/icon.svg" alt="" /><span>Break It Down</span></div>
       <button id="new-lesson">New lesson</button>
       <button id="new-exam">New exam</button>
       <button id="new-review">Review a note</button>
@@ -76,7 +83,16 @@
     <main id="knowledge" hidden>
       <header>
         <button class="nav-toggle" title="Show or hide the sidebar (Ctrl+B)" aria-label="Sidebar">☰</button>
-        <select id="topic" aria-label="Topic"></select>
+        <button id="back" title="All topics">← Topics</button>
+        <strong id="topic-name"></strong>
+        <select id="order" aria-label="Order">
+          <option value="name-up">Name, A to Z</option>
+          <option value="name-down">Name, Z to A</option>
+          <option value="made-down">Newest first</option>
+          <option value="made-up">Oldest first</option>
+          <option value="used-down">Last used first</option>
+          <option value="used-up">Last used last</option>
+        </select>
         <span id="counts"></span>
         <span id="zoom" class="field">
           <button id="zoom-out" aria-label="Zoom out">−</button>
@@ -91,15 +107,11 @@
           <button class="primary">Import</button>
         </form>
       </div>
+      <div id="tiles" hidden></div>
       <div id="study" hidden>
         <div id="map"></div>
         <aside id="detail"></aside>
       </div>
-      <footer id="timeline" hidden>
-        <button id="today">Today</button>
-        <input id="when" type="range" step="1" aria-label="Date" />
-        <output id="when-label"></output>
-      </footer>
       <p id="knowledge-error" role="alert" hidden></p>
     </main>
 

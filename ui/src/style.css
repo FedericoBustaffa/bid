@@ -32,7 +32,7 @@
 :root[data-theme="light"] { color-scheme: light; }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-body { margin: 0; height: 100vh; display: flex; background: var(--bg); color: var(--text); }
+body { margin: 0; height: 100vh; padding-top: 34px; display: flex; background: var(--bg); color: var(--text); }
 button, input, textarea { font: inherit; color: inherit; }
 button { background: var(--raised); border: 1px solid transparent; border-radius: 8px; padding: 5px 14px; cursor: pointer; transition: background-color .15s; }
 button:hover { background: var(--hover); }
@@ -56,14 +56,21 @@ ul { list-style: none; margin: 0; padding: 0; }
 
 nav { width: 16rem; flex: none; display: flex; flex-direction: column; gap: 4px; padding: 14px 10px; background: var(--side); border-right: 1px solid var(--line); }
 nav > button { background: none; text-align: left; padding: 7px 14px; }
-nav > #new-lesson { background: var(--raised); border-color: var(--selected); font-weight: 600; margin-top: 10px; }
-nav > #new-lesson:hover { filter: brightness(1.15); }
+/* Bold marks it, but it only lights up under the pointer: at rest it looks like the other buttons. */
+nav > #new-lesson { font-weight: 600; margin-top: 10px; }
 #search { margin-top: 8px; }
 #sessions { flex: 1; overflow-y: auto; margin-top: 8px; }
-/* What tells the app apart at a glance: its mark, and a line in its colour along the top. */
-body::before { content: ""; position: fixed; inset: 0 0 auto; height: 3px; background: var(--accent); z-index: 3; }
-.brand { display: flex; align-items: center; gap: 10px; padding: 2px 4px 0; font-weight: 700; }
-.brand img { width: 28px; height: 28px; }
+/* The window has no frame of its own: this strip is its title bar, in the colours of the app. */
+#titlebar { position: fixed; inset: 0 0 auto; height: 34px; z-index: 2; display: flex; align-items: center; justify-content: space-between; background: var(--bg); user-select: none; }
+.brand { display: flex; align-items: center; gap: 8px; padding-left: 12px; font-size: .8125rem; font-weight: 600; pointer-events: none; }
+.brand img { width: 18px; height: 18px; }
+#window-controls { display: flex; height: 100%; }
+#window-controls button { width: 46px; height: 100%; padding: 0; border: 0; border-radius: 0; background: none; display: grid; place-items: center; }
+#window-controls svg { width: 10px; height: 10px; fill: none; stroke: var(--text); stroke-width: 1; }
+#window-controls button:hover { background: var(--hover); }
+#window-controls #win-close:hover { background: #c42b1c; }
+#window-controls #win-close:hover svg { stroke: #fff; }
+body.maximized #win-max rect { transform: translate(1px, -1px) scale(.8); transform-origin: center; }
 #sessions h2 { font-size: .75rem; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin: 0 14px 4px; }
 #sessions ul:not(:empty) ~ h2 { margin-top: 16px; }
 #sessions li { display: flex; border-radius: 8px; }
@@ -287,7 +294,6 @@ dialog .switch input { appearance: none; flex: none; position: relative; width: 
 #finder .choices small { margin-left: auto; }
 
 /* Knowledge */
-#topic-button { font-weight: 600; }
 #counts { color: var(--muted); }
 #zoom { margin-left: auto; }
 #zoom button { border: 1px solid var(--line); padding: 1px 10px; }
@@ -326,8 +332,15 @@ p.status { border: 0; }
 #detail .row { justify-content: flex-start; flex-wrap: wrap; margin-top: 6px; }
 #detail .moment { border-top: 1px solid var(--line); padding: 8px 0; }
 #detail time { color: var(--muted); font-size: .8125rem; }
-#timeline { display: flex; gap: 12px; align-items: center; padding: 8px 16px; border-top: 1px solid var(--line); font-size: .875rem; }
-#when { flex: 1; padding: 0; accent-color: var(--accent); }
-#when-label { min-width: 210px; text-align: right; font-variant-numeric: tabular-nums; }
+#tiles { flex: 1; min-height: 0; overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); grid-auto-rows: min-content; gap: 14px; padding: 8px 16px 20px; }
+.tile { aspect-ratio: 1; display: flex; flex-direction: column; align-items: stretch; gap: 6px; padding: 16px; text-align: left; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; transition: background-color .15s, transform .15s; }
+.tile:hover { background: var(--raised); transform: translateY(-2px); }
+.tile strong { font-size: 1rem; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.tile .goal { flex: 1; min-height: 0; color: var(--muted); font-size: .8125rem; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.tile .bar { flex: none; display: flex; height: 6px; gap: 2px; border-radius: 3px; overflow: hidden; background: var(--selected); }
+.tile .bar span { background: var(--status); border: 0; }
+.tile small { flex: none; color: var(--muted); font-size: .75rem; }
+#topic-name { font-size: 1rem; }
+#back { border: 1px solid var(--line); }
 #knowledge-error { color: var(--bad); padding: 0 16px; }
 #sheet { width: min(760px, 90vw); }
