@@ -332,6 +332,7 @@ dependencies = [
  "hyper-util",
  "if-addrs",
  "jpeg-encoder",
+ "libc",
  "nucleo-matcher",
  "pulldown-cmark",
  "qrcode",

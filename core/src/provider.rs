@@ -1,4 +1,8 @@
-//! The services that run the models. All speak OpenAI's chat format, streamed.
+//! The services that run the models. OpenRouter and Google speak the chat format below;
+//! OpenAI and Anthropic have their own.
+
+mod anthropic;
+mod openai;
 
 use crate::session::{Message, Role, Usage};
 use futures_util::StreamExt;
@@ -13,15 +17,19 @@ pub enum Provider {
     #[default]
     OpenRouter,
     Google,
+    OpenAI,
+    Anthropic,
 }
 
 impl Provider {
-    pub const ALL: [Provider; 2] = [Provider::OpenRouter, Provider::Google];
+    pub const ALL: [Provider; 4] = [Provider::OpenRouter, Provider::Google, Provider::OpenAI, Provider::Anthropic];
 
     pub fn name(self) -> &'static str {
         match self {
             Provider::OpenRouter => "OpenRouter",
             Provider::Google => "Google",
+            Provider::OpenAI => "OpenAI",
+            Provider::Anthropic => "Anthropic",
         }
     }
 
@@ -29,6 +37,8 @@ impl Provider {
         match self {
             Provider::OpenRouter => "https://openrouter.ai/api/v1",
             Provider::Google => "https://generativelanguage.googleapis.com/v1beta",
+            Provider::OpenAI => "https://api.openai.com/v1",
+            Provider::Anthropic => "https://api.anthropic.com/v1",
         }
     }
 
@@ -37,6 +47,8 @@ impl Provider {
         match self {
             Provider::OpenRouter => &["OPENROUTER_API_KEY"],
             Provider::Google => &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+            Provider::OpenAI => &["OPENAI_API_KEY"],
+            Provider::Anthropic => &["ANTHROPIC_API_KEY"],
         }
     }
 
@@ -44,6 +56,8 @@ impl Provider {
         match self {
             Provider::OpenRouter => "chat/completions",
             Provider::Google => "openai/chat/completions",
+            Provider::OpenAI => "responses",
+            Provider::Anthropic => "messages",
         }
     }
 }
@@ -104,7 +118,7 @@ pub struct Model {
     pub provider: Provider,
     pub id: String,
     pub name: String,
-    /// US dollars per million tokens, input and output, when the provider says.
+    /// US dollars per million tokens, input and output, when known.
     pub price: Option<(f64, f64)>,
     /// Thinking levels to choose from, lowest first. Empty when there is no choice.
     pub efforts: Vec<String>,
@@ -119,7 +133,8 @@ impl Client {
     pub fn new(provider: Provider, base: impl Into<String>) -> Result<Self, String> {
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(15))
-            .read_timeout(Duration::from_secs(120))
+            // OpenAI may send nothing while a model thinks.
+            .read_timeout(Duration::from_secs(if provider == Provider::OpenAI { 600 } else { 120 }))
             .build()
             .map_err(|e| e.to_string())?;
         Ok(Self { http, provider, base: base.into() })
@@ -130,22 +145,32 @@ impl Client {
         match self.provider {
             Provider::OpenRouter => self.openrouter_models().await,
             Provider::Google => self.google_models(key.unwrap_or_default()).await,
+            Provider::OpenAI => Ok(openai::models(&self.list("models", key.unwrap_or_default()).await?)),
+            Provider::Anthropic => Ok(anthropic::models(&self.list("models?limit=1000", key.unwrap_or_default()).await?)),
         }
     }
 
-    async fn google_models(&self, key: &str) -> Result<Vec<Model>, String> {
-        let response = self
-            .http
-            .get(format!("{}/models?pageSize=1000", self.base))
-            .header("x-goog-api-key", key)
-            .send()
-            .await
-            .map_err(|e| self.network(e))?;
+    fn signed(&self, request: reqwest::RequestBuilder, key: &str) -> reqwest::RequestBuilder {
+        match self.provider {
+            Provider::Anthropic => request.header("x-api-key", key).header("anthropic-version", anthropic::VERSION),
+            _ => request.bearer_auth(key),
+        }
+    }
+
+    async fn list(&self, path: &str, key: &str) -> Result<Value, String> {
+        let request = self.http.get(format!("{}/{path}", self.base));
+        let request = if self.provider == Provider::Google { request.header("x-goog-api-key", key) } else { self.signed(request, key) };
+        let response = request.send().await.map_err(|e| self.network(e))?;
         let status = response.status().as_u16();
         let body: Value = response.json().await.unwrap_or_default();
         if status != 200 {
             return Err(self.explain(status, error_in(&body)));
         }
+        Ok(body)
+    }
+
+    async fn google_models(&self, key: &str) -> Result<Vec<Model>, String> {
+        let body = self.list("models?pageSize=1000", key).await?;
         let mut models: Vec<Model> = body["models"]
             .as_array()
             .into_iter()
@@ -234,15 +259,42 @@ impl Client {
         on_text: &mut impl FnMut(&str),
         reply: &mut Reply,
     ) -> Result<(), String> {
+        let list = tools.as_ref().map(|t| t.list);
+        let mut request = match self.provider {
+            Provider::OpenAI => openai::request(model, effort, system, history, list),
+            Provider::Anthropic => anthropic::request(model, effort, system, history, list),
+            _ => self.request(model, effort, system, history, list),
+        };
+        for turn in 0..ROUNDS {
+            let round = self.round(key, model, &request, on_text, reply).await?;
+            let Some(tools) = tools.as_mut().filter(|_| !round.calls.is_empty()) else {
+                return if reply.text.is_empty() { Err("The model sent an empty reply".into()) } else { Ok(()) };
+            };
+            let mut results: Vec<ToolResult> = round.calls.iter().map(|c| (tools.run)(&c.name, &c.arguments)).collect();
+            // Otherwise some models write the same reply again after the tools, and others only the rest.
+            // Newer Claude models don't show that they wrote something, so they are told in any case.
+            let wrote = !round.text.is_empty() || (self.provider == Provider::Anthropic && turn == 0);
+            if let Some(last) = results.last_mut().filter(|_| wrote) {
+                last.text += "\n\nOnce you are done with the tools, write your whole reply to the student, who won't see what you wrote before using them.";
+            }
+            match self.provider {
+                Provider::OpenAI => openai::go_on(&mut request, round, results),
+                Provider::Anthropic => anthropic::go_on(&mut request, round, results),
+                _ => go_on(&mut request, round, results),
+            }
+        }
+        Err("The model kept using tools without finishing its reply".into())
+    }
+
+    fn request(&self, model: &str, effort: Option<&str>, system: &str, history: &[Message], tools: Option<&Value>) -> Value {
         let mut messages = vec![json!({ "role": "system", "content": system })];
         messages.extend(history.iter().map(|m| {
-            let role = if m.role == Role::User { "user" } else { "assistant" };
             if m.pictures.is_empty() {
-                return json!({ "role": role, "content": m.text });
+                return json!({ "role": role(m), "content": m.text });
             }
             let mut parts = vec![json!({ "type": "text", "text": m.text })];
             parts.extend(m.pictures.iter().map(|url| json!({ "type": "image_url", "image_url": { "url": url } })));
-            json!({ "role": role, "content": parts })
+            json!({ "role": role(m), "content": parts })
         }));
         let mut request = json!({
             "model": model,
@@ -253,64 +305,26 @@ impl Client {
         if let Some(effort) = effort {
             match self.provider {
                 Provider::OpenRouter => request["reasoning"] = json!({ "effort": effort }),
-                Provider::Google => request["reasoning_effort"] = json!(effort),
+                _ => request["reasoning_effort"] = json!(effort),
             }
         }
-        if let Some(tools) = &tools {
-            request["tools"] = tools.list.clone();
+        if let Some(tools) = tools {
+            request["tools"] = tools.clone();
         }
-        for _ in 0..ROUNDS {
-            let round = self.round(key, &request, on_text, reply).await?;
-            let Some(tools) = tools.as_mut().filter(|_| !round.calls.is_empty()) else {
-                return if reply.text.is_empty() { Err("The model sent an empty reply".into()) } else { Ok(()) };
-            };
-            let mut results = Vec::new();
-            let mut images: Vec<Value> = Vec::new();
-            for call in &round.calls {
-                let function = &call["function"];
-                let name = function["name"].as_str().unwrap_or_default();
-                let result = (tools.run)(name, function["arguments"].as_str().unwrap_or_default());
-                results.push(json!({ "role": "tool", "tool_call_id": call["id"], "content": result.text }));
-                images.extend(result.images.into_iter().map(|url| json!({ "type": "image_url", "image_url": { "url": url } })));
-            }
-            // Otherwise some models write the same reply again after the tools, and others only the rest.
-            if let Some(last) = results.last_mut().filter(|_| !round.text.is_empty()) {
-                let result = last["content"].as_str().unwrap_or_default();
-                last["content"] = json!(format!("{result}\n\nOnce you are done with the tools, write your whole reply to the student, who won't see what you wrote before using them."));
-            }
-            // The model's reasoning goes back as it came, or some providers refuse to go on.
-            let mut said = json!({ "role": "assistant", "content": round.text, "tool_calls": round.calls });
-            if !round.reasoning.is_empty() {
-                said["reasoning_details"] = Value::Array(round.reasoning);
-            }
-            let messages = request["messages"].as_array_mut().expect("built above");
-            messages.push(said);
-            messages.extend(results);
-            if !images.is_empty() {
-                // Few providers take pictures inside a tool's result.
-                images.insert(0, json!({ "type": "text", "text": "The pages you asked to see, in order:" }));
-                messages.push(json!({ "role": "user", "content": images }));
-            }
-        }
-        Err("The model kept using tools without finishing its reply".into())
+        request
     }
 
     /// One request. Its text replaces what the reply had; the tools it wants to use are returned.
     async fn round(
         &self,
         key: &str,
+        model: &str,
         request: &Value,
         on_text: &mut impl FnMut(&str),
         reply: &mut Reply,
     ) -> Result<Round, String> {
-        let response = self
-            .http
-            .post(format!("{}/{}", self.base, self.provider.chat_path()))
-            .bearer_auth(key)
-            .json(request)
-            .send()
-            .await
-            .map_err(|e| self.network(e))?;
+        let post = self.http.post(format!("{}/{}", self.base, self.provider.chat_path()));
+        let response = self.signed(post, key).json(request).send().await.map_err(|e| self.network(e))?;
 
         let status = response.status().as_u16();
         if status != 200 {
@@ -320,49 +334,51 @@ impl Client {
 
         let mut chunks = response.bytes_stream();
         let mut buffer = Vec::new();
-        let mut finish: Option<String> = None;
-        let mut used: Option<Usage> = None;
-        let mut received = String::new();
         let mut round = Round::default();
+        let mut failed = None;
         'read: while let Some(chunk) = chunks.next().await {
-            buffer.extend_from_slice(&chunk.map_err(|e| self.network(e))?);
+            match chunk {
+                Ok(chunk) => buffer.extend_from_slice(&chunk),
+                Err(e) => {
+                    failed = Some(self.network(e));
+                    break;
+                }
+            }
             while let Some(end) = buffer.iter().position(|b| *b == b'\n') {
                 let line: Vec<u8> = buffer.drain(..=end).collect();
                 let line = String::from_utf8_lossy(&line);
-                // Other lines are comments that keep the connection alive.
+                // Other lines name the event, or are comments that keep the connection alive.
                 let Some(data) = line.trim().strip_prefix("data:").map(str::trim) else { continue };
                 if data == "[DONE]" {
                     break 'read;
                 }
-                let event: Value = serde_json::from_str(data).map_err(|e| format!("Unreadable reply: {e}"))?;
-                if let Some(error) = event.get("error").filter(|e| !e.is_null()) {
-                    return Err(self.explain(error["code"].as_u64().unwrap_or(0) as u16, error));
+                let Ok(event) = serde_json::from_str::<Value>(data) else {
+                    failed = Some("Unreadable reply".into());
+                    break 'read;
+                };
+                let shown = round.text.clone();
+                let read = match self.provider {
+                    Provider::OpenAI => openai::read(&event, &mut round),
+                    Provider::Anthropic => anthropic::read(&event, &mut round),
+                    _ => read(&event, &mut round),
+                };
+                if round.text != shown {
+                    reply.text.clone_from(&round.text);
+                    on_text(&reply.text);
                 }
-                if let Some(usage) = event.get("usage").filter(|u| !u.is_null()) {
-                    used = read_usage(usage).or(used);
-                }
-                let choice = &event["choices"][0];
-                if let Some(text) = choice["delta"]["content"].as_str().filter(|t| !t.is_empty()) {
-                    received.push_str(text);
-                    let visible = without_thoughts(&received);
-                    if visible.len() > round.text.len() {
-                        round.text = visible.into();
-                        reply.text = visible.into();
-                        on_text(&reply.text);
-                    }
-                }
-                if let Some(details) = choice["delta"]["reasoning_details"].as_array() {
-                    round.reasoning.extend(details.iter().cloned());
-                }
-                for piece in choice["delta"]["tool_calls"].as_array().into_iter().flatten() {
-                    add_call_piece(&mut round.calls, piece);
-                }
-                if let Some(reason) = choice["finish_reason"].as_str() {
-                    finish = Some(reason.into());
+                if let Err(error) = read {
+                    failed = Some(self.explain(error["code"].as_u64().unwrap_or(0) as u16, &error));
+                    break 'read;
                 }
             }
         }
-        if let Some(used) = used {
+        // What was used is paid for, even when the reply failed.
+        if let Some(mut used) = round.usage.take() {
+            used.cost = used.cost.or(match self.provider {
+                Provider::OpenAI => openai::cost(model, &round.tokens),
+                Provider::Anthropic => anthropic::cost(model, &round.tokens),
+                _ => None,
+            });
             let total = reply.usage.get_or_insert_default();
             total.prompt_tokens += used.prompt_tokens;
             total.completion_tokens += used.completion_tokens;
@@ -371,13 +387,15 @@ impl Client {
                 (a, b) => Some(a.unwrap_or(0.0) + b.unwrap_or(0.0)),
             };
         }
-        for call in &mut round.calls {
-            call.as_object_mut().expect("made as objects").remove("index");
+        if let Some(problem) = failed {
+            return Err(problem);
         }
-        match finish.as_deref() {
+        match round.end.as_deref() {
             None => Err("The connection closed before the reply was finished".into()),
-            Some("length") => Err("The reply reached the model's length limit".into()),
+            Some("length" | "max_output_tokens" | "max_tokens") => Err("The reply reached the model's length limit".into()),
+            Some("model_context_window_exceeded") => Err("The chat is too long for this model".into()),
             Some("content_filter") => Err("The provider's content filter stopped the reply".into()),
+            Some("refusal") => Err(format!("{} declined to answer this", self.provider.name())),
             Some("error") => Err("The provider failed while replying".into()),
             Some(_) => Ok(round),
         }
@@ -387,6 +405,7 @@ impl Client {
         let name = self.provider.name();
         let detail = error["message"].as_str().unwrap_or("no details given");
         match code {
+            _ if error["code"] == "insufficient_quota" || detail.contains("credit balance") => format!("Not enough {name} credit ({detail})"),
             401 | 403 => format!("{name} rejected the API key ({detail}). Check it in Settings."),
             400 if detail.contains("API key") => format!("{name} rejected the API key. Check it in Settings."),
             402 => format!("Not enough {name} credit ({detail})"),
@@ -408,11 +427,107 @@ impl Client {
     }
 }
 
+/// What came back from one request.
 #[derive(Default)]
 struct Round {
     text: String,
-    calls: Vec<Value>,
+    calls: Vec<Call>,
+    /// The parts of the answer that the provider wants back as they were.
+    said: Vec<Value>,
+    usage: Option<Usage>,
+    tokens: Tokens,
+    /// Why the model stopped, in the provider's words.
+    end: Option<String>,
+    /// The visible text before anything is left out of it.
+    received: String,
     reasoning: Vec<Value>,
+    /// OpenAI: what comes next starts a new message, and whether it replaces the one before.
+    next: Option<openai::Next>,
+}
+
+#[derive(Default)]
+struct Call {
+    id: String,
+    name: String,
+    arguments: String,
+}
+
+/// Tokens by what they cost. Kept only where the app works out the cost.
+#[derive(Default)]
+struct Tokens {
+    input: u64,
+    cache_read: u64,
+    cache_write: u64,
+    output: u64,
+}
+
+/// US dollars per million tokens. Writing to the cache costs a quarter more than plain input.
+struct Price {
+    input: f64,
+    cache_read: f64,
+    output: f64,
+}
+
+impl Price {
+    fn of(&self, t: &Tokens) -> f64 {
+        (self.input * (t.input as f64 + 1.25 * t.cache_write as f64) + self.cache_read * t.cache_read as f64 + self.output * t.output as f64) / 1e6
+    }
+}
+
+fn role(message: &Message) -> &'static str {
+    if message.role == Role::User { "user" } else { "assistant" }
+}
+
+fn read(event: &Value, round: &mut Round) -> Result<(), Value> {
+    if let Some(error) = event.get("error").filter(|e| !e.is_null()) {
+        return Err(error.clone());
+    }
+    if let Some(usage) = event.get("usage").filter(|u| !u.is_null()) {
+        round.usage = read_usage(usage).or(round.usage.take());
+    }
+    let choice = &event["choices"][0];
+    if let Some(text) = choice["delta"]["content"].as_str().filter(|t| !t.is_empty()) {
+        round.received.push_str(text);
+        let visible = without_thoughts(&round.received);
+        if visible.len() > round.text.len() {
+            round.text = visible.into();
+        }
+    }
+    if let Some(details) = choice["delta"]["reasoning_details"].as_array() {
+        round.reasoning.extend(details.iter().cloned());
+    }
+    for piece in choice["delta"]["tool_calls"].as_array().into_iter().flatten() {
+        add_call_piece(&mut round.said, piece);
+    }
+    if let Some(reason) = choice["finish_reason"].as_str() {
+        round.end = Some(reason.into());
+        let string = |v: &Value| v.as_str().unwrap_or_default().to_string();
+        round.calls = round.said.iter().map(|c| Call { id: string(&c["id"]), name: string(&c["function"]["name"]), arguments: string(&c["function"]["arguments"]) }).collect();
+    }
+    Ok(())
+}
+
+fn go_on(request: &mut Value, mut round: Round, results: Vec<ToolResult>) {
+    for call in &mut round.said {
+        call.as_object_mut().expect("made as objects").remove("index");
+    }
+    // The model's reasoning goes back as it came, or some providers refuse to go on.
+    let mut said = json!({ "role": "assistant", "content": round.text, "tool_calls": round.said });
+    if !round.reasoning.is_empty() {
+        said["reasoning_details"] = Value::Array(round.reasoning);
+    }
+    let messages = request["messages"].as_array_mut().expect("built above");
+    messages.push(said);
+    let mut images: Vec<Value> = Vec::new();
+    for (call, result) in round.calls.iter().zip(results) {
+        messages.push(json!({ "role": "tool", "tool_call_id": call.id, "content": result.text }));
+        images.extend(result.images.into_iter().map(|url| json!({ "type": "image_url", "image_url": { "url": url } })));
+    }
+    if !images.is_empty() {
+        // Few providers take pictures inside a tool's result.
+        images.insert(0, json!({ "type": "text", "text": "The pages you asked to see, in order:" }));
+        messages.push(json!({ "role": "user", "content": images }));
+    }
 }
 
 /// Tool calls arrive in pieces: the first names the tool, the others add to its arguments.

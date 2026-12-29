@@ -27,7 +27,7 @@
         <ul id="found" aria-label="Found" hidden></ul>
       </div>
       <button id="sync" class="hint" title="Sync now" hidden></button>
-      <button id="settings-open">Settings</button>
+      <button id="settings-open" title="Settings (Ctrl+,)">Settings</button>
     </nav>
     <main id="chat">
       <header>
@@ -136,50 +136,67 @@
       <div class="row"><button type="button" id="manage-delete" class="remove danger">Delete…</button><button type="button" id="manage-export" title="Save as Markdown in the downloads folder">Export</button><button type="button" id="manage-close">Close</button></div>
     </dialog>
 
-    <dialog id="settings">
-      <h2>Appearance</h2>
-      <div class="look">
-        <label for="look-font">Text font</label><select id="look-font"></select>
-        <label for="look-mono">Code font</label><select id="look-mono"></select>
-        <label for="look-size">Size</label>
-        <span class="field"><input id="look-size" type="range" min="12" max="26" step="1" /><output id="look-size-label"></output><button type="button" id="look-reset">Reset</button></span>
+    <dialog id="settings" aria-label="Settings">
+      <div id="settings-tabs" role="tablist" aria-label="Settings" aria-orientation="vertical">
+        <button type="button" id="tab-appearance" role="tab" aria-controls="settings-appearance">Appearance</button>
+        <button type="button" id="tab-providers" role="tab" aria-controls="settings-providers">Providers</button>
+        <button type="button" id="tab-folders" role="tab" aria-controls="settings-folders">Folders</button>
+        <button type="button" id="tab-sync" role="tab" aria-controls="settings-sync">Sync</button>
       </div>
-      <p class="hint">Only for this device. Ctrl + and Ctrl − change the size, Ctrl 0 resets it.</p>
-      <hr />
-      <p class="hint">API keys are stored in this computer's keyring and never synced.</p>
-      <div id="keys"></div>
-      <hr />
-      <form id="course-form">
-        <label for="course">Course folder</label>
-        <p class="hint">In lessons and reviews the tutor can search the PDFs in this folder. It only reads them, and the pages it opens go to the chat's provider.</p>
-        <div class="field">
-          <input id="course" placeholder="~/courses" autocomplete="off" spellcheck="false" />
-          <button class="primary">Save</button>
+      <div id="settings-side">
+        <div id="settings-panels">
+          <section id="settings-appearance" role="tabpanel" aria-labelledby="tab-appearance">
+            <h2>Appearance</h2>
+            <div class="look">
+              <label for="look-font">Text font</label><select id="look-font"></select>
+              <label for="look-mono">Code font</label><select id="look-mono"></select>
+              <label for="look-size">Size</label>
+              <span class="field"><input id="look-size" type="range" min="12" max="26" step="1" /><output id="look-size-label"></output><button type="button" id="look-reset">Reset</button></span>
+            </div>
+            <p class="hint">Only for this device. Ctrl + and Ctrl − change the size, Ctrl 0 resets it.</p>
+          </section>
+          <section id="settings-providers" role="tabpanel" aria-labelledby="tab-providers">
+            <h2>Providers</h2>
+            <p class="hint">API keys are stored in this computer's keyring and never synced.</p>
+          <div id="keys"></div>
+          </section>
+          <section id="settings-folders" role="tabpanel" aria-labelledby="tab-folders">
+            <h2>Folders</h2>
+            <form id="course-form">
+              <label for="course">Course folder</label>
+              <p class="hint">In lessons and reviews the tutor can search the PDFs in this folder. It only reads them, and the pages it opens go to the chat's provider.</p>
+              <div class="field">
+                <input id="course" placeholder="~/courses" autocomplete="off" spellcheck="false" />
+                <button class="primary">Save</button>
+              </div>
+              <p id="course-state" class="hint"></p>
+            </form>
+            <form id="vault-form">
+              <label for="vault">Notes folder</label>
+              <p class="hint">Your Obsidian vault. Only the notes you choose to review are opened, and they are never changed.</p>
+              <div class="field">
+                <input id="vault" placeholder="~/vault" autocomplete="off" spellcheck="false" />
+                <button class="primary">Save</button>
+              </div>
+              <p id="vault-state" class="hint"></p>
+            </form>
+          </section>
+          <section id="settings-sync" role="tabpanel" aria-labelledby="tab-sync">
+            <h2>Sync</h2>
+            <form id="repo-form">
+              <label for="repo">Sync repository</label>
+              <p class="hint">Chats, what you have learned, settings and tutor rules go to this git repository. Make sure it is private.</p>
+              <input id="repo" placeholder="git@github.com:you/bid-data.git" autocomplete="off" spellcheck="false" />
+              <p id="repo-state" class="hint"></p>
+              <div class="row">
+                <button type="button" id="repo-remove" class="remove">Disconnect</button>
+                <button id="repo-save" class="primary">Connect</button>
+              </div>
+            </form>
+          </section>
         </div>
-        <p id="course-state" class="hint"></p>
-      </form>
-      <form id="vault-form">
-        <label for="vault">Notes folder</label>
-        <p class="hint">Your Obsidian vault. Only the notes you choose to review are opened, and they are never changed.</p>
-        <div class="field">
-          <input id="vault" placeholder="~/vault" autocomplete="off" spellcheck="false" />
-          <button class="primary">Save</button>
-        </div>
-        <p id="vault-state" class="hint"></p>
-      </form>
-      <hr />
-      <form id="repo-form">
-        <label for="repo">Sync repository</label>
-        <p class="hint">Chats, what you have learned, settings and tutor rules go to this git repository. Make sure it is private.</p>
-        <input id="repo" placeholder="git@github.com:you/bid-data.git" autocomplete="off" spellcheck="false" />
-        <p id="repo-state" class="hint"></p>
-        <div class="row">
-          <button type="button" id="repo-remove" class="remove">Disconnect</button>
-          <button id="repo-save" class="primary">Connect</button>
-        </div>
-      </form>
-      <hr />
-      <div class="row"><button type="button" id="settings-close">Close</button></div>
+        <div class="row"><button type="button" id="settings-close">Close</button></div>
+      </div>
     </dialog>
     <script type="module" src="./src/main.ts"></script>
   </body>

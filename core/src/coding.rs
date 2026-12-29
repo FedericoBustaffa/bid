@@ -242,6 +242,9 @@ impl Workshop {
                 if output.too_slow {
                     out.push_str("\nToo slow: stopped");
                 }
+                if output.too_big {
+                    out.push_str("\nStopped for using too much memory");
+                }
                 Ok(if out.trim().is_empty() { "It printed nothing.".into() } else { out })
             }),
             "set_exercise" => read_arguments(arguments).and_then(|a| self.set(a)),
@@ -324,8 +327,14 @@ pub(crate) mod tests {
     #[test]
     fn code_reaches_nothing_outside() {
         assert_eq!(python("print(6 * 7)").trim(), "42");
-        let home = std::env::var("HOME").unwrap();
+        // WSL sees the disks of Windows under `/mnt`.
+        let inside = |path: &std::path::Path| match path.to_str().unwrap().split_once(":\\") {
+            Some((disk, rest)) => format!("/mnt/{}/{}", disk.to_lowercase(), rest.replace('\\', "/")),
+            None => path.to_str().unwrap().to_string(),
+        };
+        let home = inside(std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap().as_ref());
         let secret = tempfile::NamedTempFile::new().unwrap();
+        let (etc, shared) = if cfg!(target_os = "macos") { ("/etc/master.passwd", "/private/tmp/x") } else { ("/etc/passwd", "/dev/shm/x") };
         let out = python(&format!(
             r#"
 import os, socket
@@ -334,17 +343,20 @@ def tries(name, f):
     except OSError: print(name, "closed")
 tries("home", lambda: os.listdir({home:?}))
 tries("file", lambda: open({:?}))
-tries("etc", lambda: open("/etc/passwd"))
+tries("etc", lambda: open({etc:?}))
 tries("write", lambda: open("/usr/x", "w"))
-tries("shm", lambda: open("/dev/shm/x", "w"))
+tries("shared", lambda: open({shared:?}, "w"))
 tries("network", lambda: socket.create_connection(("1.1.1.1", 53), 2))
-tries("tmp", lambda: open("/tmp/x", "w"))
-print(len([p for p in os.listdir("/proc") if p.isdigit()]) < 5, sorted(os.environ))
+tries("tmp", lambda: open(os.environ["HOME"] + "/x", "w"))
+print(sorted(os.environ))
+if os.path.exists("/proc"): print("processes", len([p for p in os.listdir("/proc") if p.isdigit()]))
 "#,
-            secret.path()
+            inside(secret.path())
         ));
         assert_eq!(out.matches("closed").count(), 6, "{out}");
-        assert!(out.contains("tmp OPEN") && out.contains("True") && !out.contains("KEY"), "{out}");
+        assert!(out.contains("tmp OPEN") && !out.contains("KEY"), "{out}");
+        let processes = out.lines().find_map(|l| l.strip_prefix("processes ")?.parse::<usize>().ok());
+        assert!(processes.is_some_and(|n| n < 5) || cfg!(target_os = "macos"), "{out}");
     }
 
     #[test]
@@ -352,7 +364,7 @@ print(len([p for p in os.listdir("/proc") if p.isdigit()]) < 5, sorted(os.enviro
         std::thread::scope(|s| {
             s.spawn(|| assert!(python("while True: pass").contains("slow")));
             s.spawn(|| assert!(python("while True: print('x' * 1000)").len() < 9000));
-            s.spawn(|| assert!(python("x = bytearray(10**10)").contains("MemoryError")));
+            s.spawn(|| assert!(python("x = b'x' * 10**10").to_lowercase().contains("memory")));
             s.spawn(|| {
                 let out = python("import os\nn = 0\ntry:\n  while n < 100:\n    if os.fork() == 0: import time; time.sleep(1); os._exit(0)\n    n += 1\nexcept OSError: pass\nprint('made', n)");
                 let made: usize = out.trim().strip_prefix("made ").unwrap().parse().unwrap();

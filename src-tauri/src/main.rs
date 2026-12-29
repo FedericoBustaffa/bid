@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeSet, HashMap},
     fmt::Display,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{mpsc, Mutex},
     time::{Duration, Instant},
 };
@@ -551,9 +551,11 @@ async fn page_picture(app: State<'_, App>, page: PageRef) -> Result<String, Stri
 
 /// A typed path, where `~` is the home folder.
 fn expand(handle: &AppHandle, folder: &str) -> Result<PathBuf, String> {
-    Ok(match folder.trim().strip_prefix("~/") {
+    let folder = folder.trim();
+    let at_home = folder.strip_prefix("~/").or_else(|| folder.strip_prefix("~\\").filter(|_| cfg!(windows)));
+    Ok(match at_home {
         Some(rest) => handle.path().home_dir().map_err(text)?.join(rest),
-        None => Path::new(folder.trim()).to_path_buf(),
+        None => folder.into(),
     })
 }
 

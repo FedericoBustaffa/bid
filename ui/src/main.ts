@@ -4,6 +4,7 @@ import { closeKnowledge, onOpenSession, onStudy, openKnowledge, refreshKnowledge
 import { exercisePanel, type Exercise } from "./exercise";
 import { drawPairing, drawPapers, forgetChat, keptChat, notReady, startHandwriting, type Paper, type Usage } from "./handwriting";
 import { listFonts, startLook } from "./look";
+import { command, nameKeys } from "./keys";
 import { MapView, type Topic } from "./map";
 import { drawMath } from "./math";
 import { closeVisual, showVisual, tryOut, visualShown, type Visual } from "./visual";
@@ -17,7 +18,7 @@ interface Recorded { html: string; entries: string[]; undone: boolean }
 interface Plan { topic: Topic; current: string | null; proposed: boolean }
 interface Hit extends Summary { message: string | null; around: string }
 interface Shown { id: string; source: string; editable: boolean; role: "user" | "assistant"; html: string; provider: Provider | null; model: string | null; effort: string | null; cost: number | null; tokens: number | null; incomplete: string | null; lesson: string | null; note: string | null; files: string[]; exam: Progress | null; exercise: Exercise | null; visuals: Visual[]; records: Recorded[]; plan: Plan | null; pages: PageRef[] }
-type Provider = "openrouter" | "google";
+type Provider = "openrouter" | "google" | "openai" | "anthropic";
 interface Choice { provider: Provider; model: string; effort?: string | null }
 interface Model { provider: Provider; id: string; name: string; price: [number, number] | null; efforts: string[]; default_effort: string | null; tools: boolean; vision: boolean }
 interface KeyState { provider: Provider; name: string; saved: boolean; variable: string | null; error: string | null }
@@ -43,7 +44,7 @@ const blank = (lesson: string | null = null, note: string | null = null, exam = 
 let chat = blank();
 /** Chats with a reply on its way, which go on while another one is open. */
 const busy = new Map<string, Chat>();
-const providerNames: Record<Provider, string> = { openrouter: "OpenRouter", google: "Google" };
+const providerNames: Record<Provider, string> = { openrouter: "OpenRouter", google: "Google", openai: "OpenAI", anthropic: "Anthropic" };
 const models = new Map<Provider, Model[]>();
 /** The list open in the picker. */
 let tab: Provider = "openrouter";
@@ -714,7 +715,8 @@ async function showTab(provider: Provider) {
   }));
   $("model-note").textContent = provider === "google"
     ? "Google does not report prices."
-    : "Prices are dollars per million tokens, input / output.";
+    : "Prices are dollars per million tokens, input / output."
+      + (provider === "openrouter" ? "" : ` ${providerNames[provider]} does not report them: these, and the cost of a chat, use its list of December 2026.`);
   $("model-list").replaceChildren(element("li", "hint", "Loading…"));
   $("model-search").focus();
   try {
@@ -998,18 +1000,46 @@ for (const place of Object.keys(places) as Place[]) {
     }
   };
 }
-$("settings-open").onclick = () => {
+const settingsTabs = [...document.querySelectorAll<HTMLElement>("#settings-tabs button")];
+function showSettingsTab(shown: HTMLElement) {
+  for (const tab of settingsTabs) {
+    tab.setAttribute("aria-selected", String(tab === shown));
+    tab.tabIndex = tab === shown ? 0 : -1;
+    $(tab.getAttribute("aria-controls")!).hidden = tab !== shown;
+  }
+}
+showSettingsTab(settingsTabs[0]);
+for (const [i, tab] of settingsTabs.entries()) {
+  tab.onclick = () => { showSettingsTab(tab); tab.focus(); };
+  tab.onkeydown = (event) => {
+    const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+    if (!step) return;
+    event.preventDefault();
+    const next = settingsTabs[(i + step + settingsTabs.length) % settingsTabs.length];
+    showSettingsTab(next);
+    next.focus();
+  };
+}
+
+function openSettings() {
   settingsDialog.showModal();
   listFonts().catch(fail);
   for (const place of Object.keys(places) as Place[]) {
     invoke<FolderState>("folder_state", { place }).then((s) => folderState(place, s), (e) => { $(`${place}-state`).textContent = String(e); });
   }
-};
+}
+$("settings-open").onclick = openSettings;
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "," || !command(event)) return;
+  event.preventDefault();
+  if (settingsDialog.open) settingsDialog.close();
+  else if (!document.querySelector("dialog[open]")) openSettings();
+});
 $("settings-close").onclick = () => settingsDialog.close();
 $("lesson-map-open").onclick = () => drawLessonMap($("lesson-map").hidden === true).catch(fail);
 $("lesson-map-close").onclick = () => { drawLessonMap(false).catch(fail); input.focus(); };
 document.addEventListener("keydown", (event) => {
-  if (!event.ctrlKey || event.altKey || event.shiftKey || document.querySelector("dialog[open]")) return;
+  if (!command(event) || event.shiftKey || document.querySelector("dialog[open]")) return;
   const key = event.key.toLowerCase();
   if (key !== "b" && key !== "f") return;
   event.preventDefault();
@@ -1019,7 +1049,7 @@ document.addEventListener("keydown", (event) => {
 });
 document.addEventListener("keydown", (event) => {
   if ($("chat").hidden || document.querySelector("dialog[open]")) return;
-  if (event.key.toLowerCase() === "p" && event.ctrlKey && !event.altKey && !event.shiftKey) {
+  if (event.key.toLowerCase() === "p" && command(event) && !event.shiftKey) {
     event.preventDefault();
     if (needsTools(chat)) linkFiles();
   }
@@ -1041,6 +1071,7 @@ document.addEventListener("click", (event) => {
   if (url) invoke("open_link", { url }).catch(fail);
 });
 
+nameKeys();
 startLook(() => setInput(input.value));
 try {
   await startHandwriting<Chat>({
@@ -1076,7 +1107,10 @@ try {
   drawKeys(state.keys);
   repoState(state.repository);
   syncNow();
-  if (!state.keys.some((k) => k.saved || k.variable)) settingsDialog.showModal();
+  if (!state.keys.some((k) => k.saved || k.variable)) {
+    showSettingsTab($("tab-providers"));
+    openSettings();
+  }
   else input.focus();
   // Only for the display names; the picker reports errors.
   for (const key of state.keys) if (key.saved || key.variable) loadModels(key.provider).catch(() => {});

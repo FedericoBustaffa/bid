@@ -22,7 +22,7 @@ const TURNS: usize = 14;
 #[ignore = "uses a real key and costs a little"]
 async fn a_real_exam() {
     let var = |name: &str| std::env::var(name).unwrap_or_default();
-    let provider = if var("PROVIDER") == "google" { Provider::Google } else { Provider::OpenRouter };
+    let provider = Provider::ALL.into_iter().find(|p| p.name().eq_ignore_ascii_case(&var("PROVIDER"))).unwrap_or_default();
     let key = provider.key_variables().iter().find_map(|v| std::env::var(v).ok()).expect("a key in the environment");
     let client = Client::new(provider, provider.base_url()).unwrap();
     let (effort, cancel) = (var("EFFORT"), CancellationToken::new());

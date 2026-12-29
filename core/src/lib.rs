@@ -20,3 +20,10 @@ pub mod sync;
 pub mod visual;
 pub mod companion;
 pub mod handwriting;
+
+/// Keeps a console window from flashing when the app starts another program on Windows.
+#[cfg(windows)]
+fn quiet(command: &mut std::process::Command) {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    std::os::windows::process::CommandExt::creation_flags(command, CREATE_NO_WINDOW);
+}

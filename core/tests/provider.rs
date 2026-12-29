@@ -159,8 +159,8 @@ async fn with_tools(provider: Provider, replies: Vec<String>) -> (Reply, Vec<ser
         asked
     });
     let mut ran = Vec::new();
-    let mut run = |name: &str, arguments: &str| { ran.push(format!("{name} {arguments}")); ToolResult { text: "done".into(), images: if name == "look" { vec!["data:x".into()] } else { vec![] } } };
-    let list = serde_json::json!([{ "type": "function", "function": { "name": "note" } }]);
+    let mut run = |name: &str, arguments: &str| { ran.push(format!("{name} {arguments}")); ToolResult { text: "done".into(), images: if name == "look" { vec!["data:image/png;base64,x".into()] } else { vec![] } } };
+    let list = serde_json::json!([{ "type": "function", "function": { "name": "note", "description": "d", "parameters": { "type": "object" } } }]);
     let history = [Message::new(None, Role::User, "hi".into())];
     let tools = Tools { list: &list, run: &mut run };
     let reply = Client::new(provider, base).unwrap().chat("k", "m", None, "s", &history, Some(tools), &CancellationToken::new(), |_| {}).await;
@@ -190,7 +190,7 @@ async fn tools_run_and_the_reply_goes_on() {
     let usage = reply.usage.unwrap();
     assert_eq!((usage.prompt_tokens, usage.completion_tokens, usage.cost), (30, 5, Some(0.75)));
     assert_eq!(ran, ["note {\"x\":1}", "look {}"]);
-    assert_eq!(asked[1]["messages"][5]["content"][1]["image_url"]["url"], "data:x");
+    assert_eq!(asked[1]["messages"][5]["content"][1]["image_url"]["url"], "data:image/png;base64,x");
     let sent = asked[1]["messages"].as_array().unwrap();
     assert_eq!(sent[2]["reasoning_details"][0]["text"], "hm");
     assert_eq!(sent[2]["tool_calls"][0], json!({ "id": "a", "type": "function", "function": { "name": "note", "arguments": "{\"x\":1}" } }));
@@ -210,4 +210,132 @@ async fn google_gets_its_signatures_back() {
     let (reply, asked, ran) = with_tools(Provider::Google, vec![first, events(&[json!({ "choices": [{ "delta": { "content": "ok" }, "finish_reason": "stop" }] })])]).await;
     assert_eq!((reply.text.as_str(), ran.len()), ("ok", 2));
     assert_eq!(asked[1]["messages"][2]["tool_calls"][1]["extra_content"]["google"]["thought_signature"], "s2");
+}
+
+#[tokio::test]
+async fn openai_thinks_and_uses_tools() {
+    use serde_json::json;
+    let thought = json!({ "type": "reasoning", "id": "r", "summary": [], "encrypted_content": "e" });
+    let call = |id: &str, name: &str, arguments: &str| json!({ "type": "function_call", "id": format!("f{id}"), "call_id": id, "name": name, "arguments": arguments });
+    let usage = |input, cached, output| json!({ "input_tokens": input, "input_tokens_details": { "cached_tokens": cached, "cache_write_tokens": 0 }, "output_tokens": output });
+    let first = events(&[
+        json!({ "type": "response.created", "response": { "error": null, "usage": null } }),
+        json!({ "type": "response.output_item.done", "item": thought }),
+        json!({ "type": "response.output_item.added", "item": { "type": "message", "phase": "commentary" } }),
+        json!({ "type": "response.output_text.delta", "delta": "Let me look." }),
+        json!({ "type": "response.output_item.done", "item": { "type": "message", "phase": "commentary" } }),
+        json!({ "type": "response.output_item.done", "item": call("a", "note", "{\"x\":1}") }),
+        json!({ "type": "response.output_item.done", "item": call("b", "look", "{}") }),
+        json!({ "type": "response.completed", "response": { "usage": usage(10, 0, 2) } }),
+    ]);
+    let second = events(&[
+        json!({ "type": "response.output_item.added", "item": { "type": "message", "phase": "commentary" } }),
+        json!({ "type": "response.output_text.delta", "delta": "Almost." }),
+        json!({ "type": "response.output_item.done", "item": { "type": "message", "phase": "commentary" } }),
+        json!({ "type": "response.output_item.added", "item": { "type": "message", "phase": "final_answer" } }),
+        json!({ "type": "response.output_text.delta", "delta": "Next" }),
+        json!({ "type": "response.output_text.delta", "delta": "?" }),
+        json!({ "type": "response.completed", "response": { "usage": usage(20, 5, 3) } }),
+    ]);
+    let (reply, asked, ran) = with_tools(Provider::OpenAI, vec![first, second]).await;
+    assert_eq!((reply.text.as_str(), reply.incomplete), ("Next?", None));
+    let usage = reply.usage.unwrap();
+    assert_eq!((usage.prompt_tokens, usage.completion_tokens, usage.cost), (30, 5, None));
+    assert_eq!(ran, ["note {\"x\":1}", "look {}"]);
+    assert_eq!((&asked[0]["instructions"], &asked[0]["store"]), (&json!("s"), &json!(false)));
+    assert_eq!(asked[0]["tools"][0], json!({ "type": "function", "name": "note", "description": "d", "parameters": { "type": "object" }, "strict": false }));
+    let sent = asked[1]["input"].as_array().unwrap();
+    assert_eq!((&sent[1], &sent[3]["call_id"]), (&thought, &json!("a")));
+    assert_eq!(sent[5], json!({ "type": "function_call_output", "call_id": "a", "output": "done" }));
+    assert_eq!(sent[6]["output"][1], json!({ "type": "input_image", "image_url": "data:image/png;base64,x" }));
+    assert!(sent[6]["output"][0]["text"].as_str().unwrap().contains("whole reply"));
+}
+
+#[tokio::test]
+async fn openai_says_why_it_stopped() {
+    let event = |e: &str| vec![b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hel\"}\n\n".to_vec(), format!("data: {e}\n\n").into_bytes()];
+    for (e, why) in [
+        (r#"{"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}"#, "length limit"),
+        (r#"{"type":"response.failed","response":{"error":{"code":"server_error","message":"it broke"},"usage":null}}"#, "it broke"),
+        (r#"{"type":"error","code":"x","message":"it went wrong","param":null}"#, "it went wrong"),
+        (r#"{"type":"response.in_progress"}"#, "closed"),
+    ] {
+        let (reply, _) = chat_with(Provider::OpenAI, "200 OK", event(e), false, None).await;
+        assert_eq!(reply.text, "Hel");
+        assert!(reply.incomplete.as_ref().unwrap().contains(why), "{reply:?}");
+    }
+    let body = br#"{"error":{"message":"You exceeded your current quota","type":"insufficient_quota","code":"insufficient_quota"}}"#;
+    let (reply, _) = chat_with(Provider::OpenAI, "429 Too Many Requests", vec![body.to_vec()], false, None).await;
+    assert!(reply.incomplete.unwrap().starts_with("Not enough OpenAI credit"));
+}
+
+#[tokio::test]
+async fn anthropic_thinks_and_uses_tools() {
+    use serde_json::json;
+    let start = |block| json!({ "type": "content_block_start", "index": 0, "content_block": block });
+    let delta = |delta| json!({ "type": "content_block_delta", "index": 0, "delta": delta });
+    let stop = json!({ "type": "content_block_stop", "index": 0 });
+    let first = events(&[
+        json!({ "type": "message_start", "message": { "usage": { "input_tokens": 4, "cache_creation_input_tokens": 6, "cache_read_input_tokens": 0, "output_tokens": 1 } } }),
+        json!({ "type": "ping" }),
+        start(json!({ "type": "thinking", "thinking": "", "signature": "" })),
+        delta(json!({ "type": "thinking_delta", "thinking": "" })),
+        delta(json!({ "type": "signature_delta", "signature": "sig" })),
+        stop.clone(),
+        start(json!({ "type": "tool_use", "id": "a", "name": "note", "input": {} })),
+        delta(json!({ "type": "input_json_delta", "partial_json": "{\"x\"" })),
+        delta(json!({ "type": "input_json_delta", "partial_json": ":1}" })),
+        stop.clone(),
+        start(json!({ "type": "tool_use", "id": "b", "name": "look", "input": {} })),
+        stop.clone(),
+        json!({ "type": "message_delta", "delta": { "stop_reason": "tool_use" }, "usage": { "output_tokens": 2 } }),
+        json!({ "type": "message_stop" }),
+    ]);
+    let second = events(&[
+        json!({ "type": "message_start", "message": { "usage": { "input_tokens": 10, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 10, "output_tokens": 1 } } }),
+        start(json!({ "type": "text", "text": "" })),
+        delta(json!({ "type": "text_delta", "text": "Next" })),
+        delta(json!({ "type": "text_delta", "text": "?" })),
+        stop.clone(),
+        json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" }, "usage": { "output_tokens": 3 } }),
+        json!({ "type": "message_stop" }),
+    ]);
+    let (reply, asked, ran) = with_tools(Provider::Anthropic, vec![first, second]).await;
+    assert_eq!((reply.text.as_str(), reply.incomplete), ("Next?", None));
+    let usage = reply.usage.unwrap();
+    assert_eq!((usage.prompt_tokens, usage.completion_tokens), (30, 5));
+    assert_eq!(ran, ["note {\"x\":1}", "look {}"]);
+    assert_eq!(asked[0]["tools"][0], json!({ "name": "note", "description": "d", "input_schema": { "type": "object" } }));
+    assert_eq!((&asked[0]["system"], &asked[0]["messages"][0]), (&json!("s"), &json!({ "role": "user", "content": [{ "type": "text", "text": "hi" }] })));
+    let sent = asked[1]["messages"].as_array().unwrap();
+    assert_eq!(sent.len(), 3);
+    assert_eq!(sent[1]["content"][0], json!({ "type": "thinking", "thinking": "", "signature": "sig" }));
+    assert_eq!(sent[1]["content"][1], json!({ "type": "tool_use", "id": "a", "name": "note", "input": { "x": 1 } }));
+    assert_eq!(sent[2]["content"][0], json!({ "type": "tool_result", "tool_use_id": "a", "content": [{ "type": "text", "text": "done" }] }));
+    assert_eq!(sent[2]["content"][1]["content"][0]["source"], json!({ "type": "base64", "media_type": "image/png", "data": "x" }));
+    assert!(sent[2]["content"][1]["content"][1]["text"].as_str().unwrap().contains("whole reply"));
+}
+
+#[tokio::test]
+async fn anthropic_says_why_it_stopped() {
+    let text = br#"data: {"type":"content_block_start","content_block":{"type":"text","text":""}}
+
+data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Hel"}}
+
+"#;
+    for (e, why) in [
+        (r#"{"type":"message_delta","delta":{"stop_reason":"refusal"},"usage":{"output_tokens":3}}"#, "declined"),
+        (r#"{"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":3}}"#, "length limit"),
+        (r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#, "Overloaded"),
+        (r#"{"type":"ping"}"#, "closed"),
+    ] {
+        let (reply, _) = chat_with(Provider::Anthropic, "200 OK", vec![text.to_vec(), format!("data: {e}\n\n").into_bytes()], false, None).await;
+        assert_eq!(reply.text, "Hel");
+        assert!(reply.incomplete.as_ref().unwrap().contains(why), "{reply:?}");
+    }
+    for (status, message, why) in [("401 Unauthorized", "invalid x-api-key", "rejected the API key"), ("400 Bad Request", "Your credit balance is too low", "Not enough Anthropic credit")] {
+        let body = format!(r#"{{"type":"error","error":{{"type":"e","message":"{message}"}}}}"#);
+        let (reply, _) = chat_with(Provider::Anthropic, status, vec![body.into_bytes()], false, None).await;
+        assert!(reply.incomplete.as_ref().unwrap().contains(why), "{reply:?}");
+    }
 }

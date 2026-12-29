@@ -135,8 +135,9 @@ bid-data/
 - **Code** (built): in lessons and exams the tutor can set an exercise, and a small Python
   editor opens below its reply. The app runs the tutor's solution to get the expected
   results, then counts the tests the student's code passes, some of them hidden. All code,
-  the tutor's too, runs under bubblewrap: no personal files, no network, limited time and
-  memory. Without bubblewrap nothing runs, so for now this works on Linux only.
+  the tutor's too, runs isolated: no personal files, no network, limited time and memory.
+  Linux does it with bubblewrap, Windows with bubblewrap inside WSL, macOS with its own
+  sandbox. Where that is missing nothing runs, and the app says what to install.
 - **Course material** (built): in lessons, exams and note reviews the tutor searches the PDFs of one folder,
   chosen on each device, or works from the files linked to the session with a fuzzy finder. It reads their text, and looks at pages as pictures for figures
   and formulas. The app only reads, and only inside that folder. Each reply shows the
@@ -175,7 +176,9 @@ bid-data/
     can't show the camera, the phone's camera app is used, which may keep a copy.
   - Next: a small Android app for the tablet that knows the computer's certificate, because
     the browser warns about it.
-- **Providers:** OpenRouter and Google (built), other API keys later. Each chat keeps
+- **Providers:** API keys of OpenRouter, Google, OpenAI and Anthropic (built). OpenAI is used
+  through its Responses API without storing chats there, Anthropic through its Messages API. The
+  last two don't report prices, so the app has their price lists of December 2026. Each chat keeps
   the provider, model and thinking level of its last reply and can switch at any time; new chats
   start with the last model picked. Subscriptions where allowed;
   third-party apps can't use Claude Pro or Max logins.

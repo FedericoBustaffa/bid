@@ -6,6 +6,7 @@ import { keymap } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import { invoke } from "@tauri-apps/api/core";
 import { basicSetup, EditorView } from "codemirror";
+import { runKey } from "./keys";
 
 export interface Exercise { id: string; title: string; starter: string; examples: { call: string; expected: string }[]; hidden: number }
 interface Checked { call: string; expected: string; got: string; printed: string; passed: boolean }
@@ -61,7 +62,7 @@ function build(exercise: Exercise, session: string) {
   node.append(examples);
 
   const run = element("button", "", "Run") as HTMLButtonElement;
-  run.title = "Try the examples (Ctrl+Enter)";
+  run.title = `Try the examples (${runKey})`;
   const submit = element("button", "primary", "Submit") as HTMLButtonElement;
   submit.title = `Run all the tests, ${exercise.hidden} of them hidden, and send the code to the tutor`;
   const results = element("div", "results");
@@ -83,7 +84,7 @@ function build(exercise: Exercise, session: string) {
     state: EditorState.create({
       doc: localStorage.getItem(draftKey(exercise.id)) ?? exercise.starter,
       extensions: [
-        keymap.of([{ key: "Ctrl-Enter", run: () => { tryIt(); return true; } }, indentWithTab]),
+        keymap.of([{ key: "Mod-Enter", run: () => { tryIt(); return true; } }, indentWithTab]),
         basicSetup,
         python(),
         indentUnit.of("    "),

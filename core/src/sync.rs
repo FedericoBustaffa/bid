@@ -187,6 +187,8 @@ impl Sync {
 
     async fn run(&self, args: &[&str]) -> Result<Output, String> {
         let mut command = Command::new("git");
+        #[cfg(windows)]
+        crate::quiet(command.as_std_mut());
         command
             .current_dir(&self.data)
             // Nothing here should depend on personal git settings, or ask questions.
@@ -196,6 +198,7 @@ impl Sync {
             .env("LC_ALL", "C")
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_ASKPASS", "true")
+            .env("GCM_INTERACTIVE", "never")
             .env("SSH_ASKPASS", "true")
             .env("GIT_SSH_COMMAND", "ssh -oBatchMode=yes -oConnectTimeout=15")
             // Never look for a repository above the data folder.
@@ -213,7 +216,7 @@ impl Sync {
 }
 
 fn check_address(url: &str) -> Result<(), String> {
-    let known = ["https://", "ssh://", "git@", "/"].iter().any(|start| url.starts_with(start));
+    let known = ["https://", "ssh://", "git@"].iter().any(|start| url.starts_with(start)) || Path::new(url).is_absolute();
     if known && !url.contains(char::is_whitespace) {
         Ok(())
     } else {
@@ -243,6 +246,8 @@ fn explain(error: &str) -> String {
         "Offline. Changes are kept and will sync later.".into()
     } else if has(&["Permission denied", "Authentication failed", "could not read Username", "Host key verification failed"]) {
         "GitHub refused access. Check that git on this computer can open the repository.".into()
+    } else if has(&["xcrun:", "xcode-select", "developer tools"]) {
+        "Sync needs git. Run `xcode-select --install` in a terminal once.".into()
     } else if has(&["not found", "does not appear to be a git repository", "does not exist"]) {
         "Repository not found, or this computer has no access to it.".into()
     } else {

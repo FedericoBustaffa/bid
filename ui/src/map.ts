@@ -1,4 +1,5 @@
 import { layout } from "./layout";
+import { command } from "./keys";
 import { drawMath } from "./math";
 
 export type Status = "new" | "assumed" | "learning" | "overview" | "shaky" | "solid" | "fading" | "faded";
@@ -35,7 +36,8 @@ export class MapView {
   constructor(private box: HTMLElement, private choose: (concept: string) => void) {
     box.classList.add("map");
     box.addEventListener("wheel", (event) => {
-      if (!event.ctrlKey) return;
+      // Pinching on a touchpad arrives as Ctrl.
+      if (!event.ctrlKey && !command(event)) return;
       event.preventDefault();
       this.zoomBy(event.deltaY < 0 ? 1.1 : 1 / 1.1);
     }, { passive: false });

@@ -35,7 +35,7 @@ pub struct Usage {
     pub prompt_tokens: u64,
     #[serde(default)]
     pub completion_tokens: u64,
-    /// In US dollars, as reported by OpenRouter.
+    /// In US dollars, from the provider or worked out from its prices.
     #[serde(default)]
     pub cost: Option<f64>,
 }
