@@ -7,13 +7,20 @@ edition = "2021"
 base64 = "0.22"
 futures-util = "0.3"
 hayro = "0.10"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+if-addrs = "0.13"
 jpeg-encoder = "0.7"
 nucleo-matcher = "0.3"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+rcgen = "0.14"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "json", "stream"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["macros", "process", "sync", "time"] }
+tokio = { version = "1", features = ["macros", "net", "process", "rt", "sync", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tokio-util = "0.7"
 uuid = { version = "1", features = ["serde", "v4", "v5", "v7"] }
 

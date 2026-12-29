@@ -237,7 +237,12 @@ impl Client {
         let mut messages = vec![json!({ "role": "system", "content": system })];
         messages.extend(history.iter().map(|m| {
             let role = if m.role == Role::User { "user" } else { "assistant" };
-            json!({ "role": role, "content": m.text })
+            if m.pictures.is_empty() {
+                return json!({ "role": role, "content": m.text });
+            }
+            let mut parts = vec![json!({ "type": "text", "text": m.text })];
+            parts.extend(m.pictures.iter().map(|url| json!({ "type": "image_url", "image_url": { "url": url } })));
+            json!({ "role": role, "content": parts })
         }));
         let mut request = json!({
             "model": model,

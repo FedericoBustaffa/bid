@@ -2,16 +2,19 @@
 
 use bid_core::{
     coding::{self, Exercise, Report, Workshop},
+    companion::{self, Network, News, Pairing},
     config::{self, Place, Settings},
     exam::{Exam, Examiner, Progress},
-    finder, import,
+    finder,
+    handwriting::{self, Reading as Handwriting},
+    import,
     learner::{self, Entry, Event, Events, Level, Source, Topic},
     lesson::{self, Lesson},
     material::{Material, PageRef, Reading},
     notes::{self, Vault},
     provider::{Client, Model, Provider, Tools},
     render::{is_safe_url, render, Mode},
-    session::{self, Message, Recorded, Role, Store, Summary},
+    session::{self, Message, Recorded, Role, Store, Summary, Usage},
     sync::Sync,
     visual::{self, Easel, Trial, Visual},
 };
@@ -46,6 +49,10 @@ struct App {
     running: Mutex<HashMap<Uuid, CancellationToken>>,
     /// Visuals being tried out in the window.
     trials: Mutex<HashMap<Uuid, mpsc::Sender<Trial>>>,
+    /// Open while a tablet can send pages.
+    pairing: Mutex<Option<Pairing>>,
+    /// The handwriting behind each message, until the app closes.
+    pictures: Mutex<HashMap<Uuid, Vec<String>>>,
 }
 
 #[derive(Serialize)]
@@ -538,6 +545,56 @@ async fn save_visual(handle: AppHandle, title: String, content: String, kind: St
     Err("There are too many files with this name.".into())
 }
 
+#[tauri::command]
+fn networks() -> Result<Vec<Network>, String> {
+    if debug_var("BID_LOCAL_PAIRING").is_some() {
+        return Ok(vec![Network { name: "this computer".into(), address: std::net::Ipv4Addr::LOCALHOST }]);
+    }
+    companion::networks().map_err(text)
+}
+
+#[derive(Serialize)]
+struct Paired {
+    link: String,
+    code: String,
+}
+
+/// Lets a tablet send pages. The window hears about them in the `companion` event.
+#[tauri::command]
+async fn pair(handle: AppHandle, app: State<'_, App>, network: Network) -> Result<Paired, String> {
+    // The old one has to let go of the port first.
+    let old = app.pairing.lock().unwrap().take();
+    if let Some(old) = old {
+        old.end().await;
+    }
+    let pairing = companion::pair(&app.local, network.address, companion::PORT, move |news: News| {
+        let _ = handle.emit("companion", news);
+    })
+    .await?;
+    let paired = Paired { link: pairing.link.clone(), code: pairing.code.clone() };
+    *app.pairing.lock().unwrap() = Some(pairing);
+    Ok(paired)
+}
+
+#[tauri::command]
+fn unpair(app: State<'_, App>) {
+    app.pairing.lock().unwrap().take();
+}
+
+/// Reads a handwritten page. The student checks the text before it is sent.
+#[tauri::command]
+async fn read_handwriting(app: State<'_, App>, choice: Settings, picture: String) -> Result<Handwriting, String> {
+    let Settings { provider, model, effort } = choice;
+    let key = api_key(provider).await?.ok_or(format!("Add your {} API key in Settings, or choose another model.", provider.name()))?;
+    handwriting::read(&app.clients[&provider], &key, &model, effort.as_deref(), picture).await
+}
+
+/// How a message the student is writing will look.
+#[tauri::command]
+fn preview(message: String) -> String {
+    render(&message, Mode::Typed)
+}
+
 /// What to send, and what kind of session it is for when that is new.
 #[derive(Deserialize)]
 struct Ask {
@@ -555,6 +612,9 @@ struct Ask {
     /// Whether the model can look at pictures, and use tools.
     vision: bool,
     tools: bool,
+    /// The handwritten pages the message was read from, and what reading them cost.
+    pictures: Vec<String>,
+    usage: Option<Usage>,
 }
 
 #[tauri::command]
@@ -591,7 +651,7 @@ async fn reply(
     Settings { provider, model, effort }: Settings,
     session: Uuid,
     new: bool,
-    Ask { message, code, lesson, note, exam, files, vision, tools: can_use_tools }: Ask,
+    Ask { message, code, lesson, note, exam, files, vision, tools: can_use_tools, pictures, usage }: Ask,
     cancel: &CancellationToken,
     updates: &Channel<Update>,
 ) -> Result<Outcome, String> {
@@ -624,6 +684,10 @@ async fn reply(
             message.lesson = history.last().map_or(lesson, |m| m.lesson.clone());
             message.note = note.clone();
             message.files = files.clone();
+            message.usage = usage;
+            if !pictures.is_empty() {
+                app.pictures.lock().unwrap().insert(message.id, pictures);
+            }
             app.store.append(session, &message).map_err(text)?;
             history.push(message);
         }
@@ -635,7 +699,11 @@ async fn reply(
         }
         None => {}
     }
-    let Some(last) = history.last() else { return Err("There is nothing to reply to.".into()) };
+    let Some(last) = history.last_mut() else { return Err("There is nothing to reply to.".into()) };
+    if let Some(pictures) = app.pictures.lock().unwrap().get(&last.id).filter(|_| vision) {
+        last.pictures = pictures.clone();
+        rules = format!("{rules}\n\n{}", handwriting::CONTEXT);
+    }
     let (last, topic, exam) = (last.id, last.lesson.clone(), last.exam.clone());
     let mut workshop = session::workshop(&history);
 
@@ -774,6 +842,8 @@ fn main() {
                 settings: Mutex::new(Settings::load(&data)?),
                 running: Mutex::default(),
                 trials: Mutex::default(),
+                pairing: Mutex::default(),
+                pictures: Mutex::default(),
                 data,
                 local,
                 cache,
@@ -781,7 +851,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            start, sync_now, set_repository, current_choice, sessions, open_session, models, set_choice, set_key, open_link, stop, send, run_code, visual_tried, save_visual,
+            start, sync_now, set_repository, current_choice, sessions, open_session, models, set_choice, set_key, open_link, stop, send, run_code, visual_tried, save_visual, networks, pair, unpair, read_handwriting, preview,
             knowledge, sheet, correct, undo, import_learning, lesson_map, folder_state, set_folder, find_files, page_picture
         ])
         .run(tauri::generate_context!())

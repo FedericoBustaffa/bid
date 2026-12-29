@@ -2,6 +2,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { closeKnowledge, onOpenSession, onStudy, openKnowledge, refreshKnowledge } from "./knowledge";
 import { exercisePanel, type Exercise } from "./exercise";
+import { drawPairing, drawPapers, keptChat, notReady, startHandwriting, type Paper, type Usage } from "./handwriting";
 import { MapView, type Topic } from "./map";
 import { drawMath } from "./math";
 import { closeVisual, showVisual, tryOut, visualShown, type Visual } from "./visual";
@@ -31,11 +32,11 @@ const modelsDialog = $<HTMLDialogElement>("models");
 const settingsDialog = $<HTMLDialogElement>("settings");
 
 /** What a chat shows: its messages, the reply arriving now, and its last error. */
-interface Chat { id: string | null; messages: Shown[]; live: string | null; error: string | null; choice: Choice; /** In lessons, the topic's id or "". */ lesson: string | null; /** In reviews, the note's path. */ note: string | null; /** Course files linked to the session. */ files: string[]; exam: boolean }
+interface Chat { id: string | null; messages: Shown[]; live: string | null; error: string | null; choice: Choice; /** In lessons, the topic's id or "". */ lesson: string | null; /** In reviews, the note's path. */ note: string | null; /** Course files linked to the session. */ files: string[]; exam: boolean; /** Handwritten pages not sent yet. */ papers: Paper[] }
 
 /** What new chats start with: the last model picked. */
 let preferred: Choice = { provider: "openrouter", model: "" };
-const blank = (lesson: string | null = null, note: string | null = null, exam = false): Chat => ({ id: null, messages: [], live: null, error: null, choice: preferred, lesson, note, files: [], exam });
+const blank = (lesson: string | null = null, note: string | null = null, exam = false): Chat => ({ id: null, messages: [], live: null, error: null, choice: preferred, lesson, note, files: [], exam, papers: [] });
 let chat = blank();
 /** Chats with a reply on its way, which go on while another one is open. */
 const busy = new Map<string, Chat>();
@@ -106,6 +107,8 @@ function draw() {
   drawChoice();
   drawState();
   drawLinked();
+  drawPapers(chat);
+  drawPairing(chat);
   drawLessonMap().catch(fail);
 }
 
@@ -265,7 +268,8 @@ async function refreshSessions() {
 async function open(id: string) {
   closeKnowledge();
   if (id !== chat.id) closeVisual();
-  const running = busy.get(id);
+  // The paired chat keeps its pages while another one is open.
+  const running = busy.get(id) ?? (keptChat(id) as Chat | undefined);
   if (running) {
     chat = running;
   } else {
@@ -288,7 +292,7 @@ async function open(id: string) {
   input.focus();
 }
 
-async function send(message: string | null, code: string | null = null) {
+async function send(message: string | null, code: string | null = null, papers: Paper[] = []) {
   const target = chat;
   if (target.live !== null) return;
   if (needsTools(target) && currentModel()?.tools === false) {
@@ -296,7 +300,11 @@ async function send(message: string | null, code: string | null = null) {
   }
   target.live = "";
   target.error = null;
-  if (message !== null) setInput("");
+  const typed = message;
+  if (message !== null) {
+    setInput("");
+    message = [message, ...papers.map((p) => p.text.trim())].filter(Boolean).join("\n\n");
+  }
   drawState();
 
   let started = false;
@@ -310,6 +318,7 @@ async function send(message: string | null, code: string | null = null) {
     }
     if (update.kind === "started") {
       started = true;
+      target.papers = target.papers.filter((p) => !papers.includes(p));
       target.id = update.session;
       target.messages = update.messages;
       busy.set(update.session, target);
@@ -325,7 +334,7 @@ async function send(message: string | null, code: string | null = null) {
     outcome = await invoke<Outcome>("send", {
       session: target.id,
       choice: target.choice,
-      ask: { message, code, lesson: target.lesson, note: target.note, exam: target.exam, files: target.files, vision: currentModel()?.vision ?? false, tools: currentModel()?.tools ?? false },
+      ask: { message, code, lesson: target.lesson, note: target.note, exam: target.exam, files: target.files, vision: currentModel()?.vision ?? false, tools: currentModel()?.tools ?? false, pictures: papers.map((p) => p.picture), usage: total(papers) },
       updates,
     });
   } catch (e) {
@@ -341,7 +350,7 @@ async function send(message: string | null, code: string | null = null) {
   if (chat === target) {
     const follow = nearBottom();
     // Nothing was saved, so give the text back.
-    if (!outcome && !started && message !== null && !input.value) setInput(message);
+    if (!outcome && !started && typed !== null && !input.value) setInput(typed);
     draw();
     // Only a new one opens by itself: when a chat is opened again, its buttons do.
     const visual = outcome?.messages.at(-1)?.visuals.at(-1);
@@ -349,6 +358,14 @@ async function send(message: string | null, code: string | null = null) {
     if (follow) toBottom();
   }
   refreshSessions().catch(fail);
+}
+
+/** What reading the pages used, counted with the message. */
+function total(papers: Paper[]): Usage | null {
+  const all = papers.map((p) => p.usage).filter((u) => u !== null);
+  if (!all.length) return null;
+  const sum = (of: (u: Usage) => number) => all.reduce((s, u) => s + of(u), 0);
+  return { prompt_tokens: sum((u) => u.prompt_tokens), completion_tokens: sum((u) => u.completion_tokens), cost: all.every((u) => u.cost === null) ? null : sum((u) => u.cost ?? 0) };
 }
 
 function fail(e: unknown) {
@@ -367,7 +384,8 @@ const isChosen = (m: Model) => m.id === chat.choice.model && m.provider === chat
 /** To read course files, and in lessons to record what was learned. */
 const needsTools = (c: Chat) => c.lesson !== null || c.note !== null || c.exam;
 const noteName = (path: string) => path.split("/").at(-1)!.replace(/\.(md|pdf)$/i, "");
-const currentModel = () => models.get(chat.choice.provider)?.find(isChosen);
+const modelOf = ({ choice }: Chat) => models.get(choice.provider)?.find((m) => m.id === choice.model);
+const currentModel = () => modelOf(chat);
 
 /** A chat goes on with whatever wrote its last reply. */
 function lastUsed(messages: Shown[]): Choice | null {
@@ -690,8 +708,10 @@ $("composer").onsubmit = (event) => {
   event.preventDefault();
   if (chat.live !== null) {
     if (chat.id) invoke("stop", { session: chat.id }).catch(fail);
-  } else if (input.value.trim()) {
-    send(input.value.trim());
+  } else if (input.value.trim() || chat.papers.length) {
+    const problem = notReady(chat);
+    if (problem) return fail(problem);
+    send(input.value.trim(), null, chat.papers);
   }
 };
 input.oninput = () => setInput(input.value);
@@ -757,6 +777,28 @@ document.addEventListener("click", (event) => {
 });
 
 try {
+  await startHandwriting<Chat>({
+    current: () => chat,
+    show(other) {
+      closeKnowledge();
+      closeVisual();
+      chat = other;
+      draw();
+      toBottom();
+    },
+    title: (other) => document.querySelector(`#sessions li[data-id="${other.id}"] button`)?.textContent ?? "a new chat",
+    settled(other) {
+      if (!other.error?.startsWith("A handwritten page")) return;
+      other.error = null;
+      drawState();
+    },
+    reader(other) {
+      const model = modelOf(other);
+      if (model && !model.vision) return { problem: `${model.name} can't look at pictures. Choose another model and read it again, or type the text.` };
+      // Reading needs little thinking.
+      return { choice: model?.efforts.includes("low") ? { ...other.choice, effort: "low" } : other.choice };
+    },
+  });
   await listen<SyncState>("sync", ({ payload }) => {
     drawSync(payload);
     if (payload.received) showReceived().catch(fail);

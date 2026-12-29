@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Break It Down</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #77797d; font: 16px system-ui, sans-serif; user-select: none; -webkit-user-select: none; touch-action: none; }
+  body { display: flex; flex-direction: column; }
+  nav { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px; background: #fff; align-items: center; }
+  button { font: inherit; padding: 8px 14px; border: 1px solid #bbb; border-radius: 8px; background: #fff; color: #111; }
+  button[aria-pressed=true] { background: #24557a; color: #fff; }
+  #state[data-wrong] { color: #a5281b; }
+  #state { font-size: 13px; color: #444; flex: 1 1 100%; min-height: 1.3em; }
+  main { flex: 1; min-height: 0; position: relative; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
+</style>
+<nav>
+  <button id="eraser" aria-pressed="false">Eraser</button><button id="whole">Whole page</button><button id="undo">Undo</button><button id="clear">New page</button><button id="send">Send</button>
+  <div id="state">Write with the pen. One finger moves the page, two zoom.</div>
+</nav>
+<main></main>
+<script>
+const $ = (id) => document.getElementById(id);
+const room = document.querySelector("main"), INK = "#111", WIDTH = 0.0022, TALL = 297 / 210;
+let erasing = false, strokes = [], stroke = null, active = null;
+let canvas, ink, box;
+// Where the page is, in screen pixels from the canvas corner. `width` is the zoom.
+let view = null, fit = 1;
+let id, cleared = null;
+
+function layout() {
+  canvas = document.createElement("canvas");
+  room.replaceChildren(canvas);
+  box = canvas.getBoundingClientRect();
+  canvas.width = Math.round(box.width * devicePixelRatio);
+  canvas.height = Math.round(box.height * devicePixelRatio);
+  // Fast (desynchronized) canvases and predicted ink felt no better on the tablet.
+  ink = canvas.getContext("2d", { alpha: false });
+  const before = fit;
+  fit = Math.min(box.width, box.height / TALL);
+  if (!view || view.width === before) view = { width: fit, x: (box.width - fit) / 2, y: (box.height - fit * TALL) / 2 };
+  hold();
+  listen();
+  redraw();
+}
+
+/** Lets the page go past the edges, up to the middle of the screen, so that it can't get lost. */
+function hold() {
+  view.width = Math.max(fit * 0.5, Math.min(fit * 8, view.width));
+  const keep = (at, size, space) => Math.min(space / 2, Math.max(space / 2 - size, at));
+  view.x = keep(view.x, view.width, box.width);
+  view.y = keep(view.y, view.width * TALL, box.height);
+}
+
+function segment(to, from, point, v) {
+  to.lineCap = "round";
+  to.strokeStyle = INK;
+  to.lineWidth = WIDTH * v.width * (0.5 + point[2]);
+  to.beginPath();
+  to.moveTo(v.x + from[0] * v.width, v.y + from[1] * v.width);
+  to.lineTo(v.x + point[0] * v.width, v.y + point[1] * v.width);
+  to.stroke();
+}
+function drawAll(to, v) {
+  for (const s of strokes) s.forEach((p, i) => segment(to, s[Math.max(0, i - 1)], p, v));
+}
+const pixels = () => { const r = devicePixelRatio; return { width: view.width * r, x: view.x * r, y: view.y * r }; };
+function redraw() {
+  const v = pixels();
+  ink.fillStyle = "#77797d";
+  ink.fillRect(0, 0, canvas.width, canvas.height);
+  ink.fillStyle = "#fff";
+  ink.fillRect(v.x, v.y, v.width, v.width * TALL);
+  drawAll(ink, v);
+}
+
+const place = (e) => [(e.clientX - box.left - view.x) / view.width, (e.clientY - box.top - view.y) / view.width, e.pointerType === "pen" ? e.pressure : 0.5];
+let waiting = [], drawing = 0;
+
+/** Draws the points that arrived. */
+function settle() {
+  const v = pixels();
+  for (const p of waiting) { segment(ink, stroke.at(-1) ?? p, p, v); stroke.push(p); }
+  waiting = [];
+}
+
+// Fingers never write. One moves the page and two zoom, unless the pen is near: then they are a palm.
+const fingers = new Map();
+let penLast = -Infinity, grip = null, moving = 0;
+function hands() {
+  const [a, b] = [...fingers.values()];
+  if (!b) return { x: a[0], y: a[1], far: 0 };
+  return { x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2, far: Math.max(20, Math.hypot(a[0] - b[0], a[1] - b[1])) };
+}
+const take = () => { grip = fingers.size === 1 || fingers.size === 2 ? { ...hands(), view: { ...view }, loose: false } : null; };
+const show = () => { moving ||= requestAnimationFrame(() => { moving = 0; redraw(); }); };
+
+/** The pen came near: what is touching was a palm. If it just landed, what it moved goes back. */
+let landed = 0, resting = null;
+function penNear(e) {
+  penLast = e.timeStamp;
+  if (!fingers.size) return;
+  if (e.timeStamp - landed < 500) { view = resting; show(); }
+  fingers.clear();
+  grip = null;
+}
+
+function finger(e) {
+  if (e.type === "pointerdown") {
+    if (active !== null || e.timeStamp - penLast < 400) return;
+    if (!fingers.size) { landed = e.timeStamp; resting = { ...view }; }
+    fingers.set(e.pointerId, [e.clientX - box.left, e.clientY - box.top]);
+    take();
+  } else if (!fingers.has(e.pointerId)) {
+    return;
+  } else if (e.type !== "pointermove") {
+    fingers.delete(e.pointerId);
+    take();
+  } else {
+    fingers.set(e.pointerId, [e.clientX - box.left, e.clientY - box.top]);
+    if (!grip) return;
+    const now = hands();
+    if (fingers.size === 1) {
+      const x = now.x - grip.x, y = now.y - grip.y;
+      if (!grip.loose && Math.hypot(x, y) < 8) return; // only a touch
+      grip.loose = true;
+      view = { width: grip.view.width, x: grip.view.x + x, y: grip.view.y + y };
+    } else {
+      // Around the point where the pinch began, so that zooming doesn't also move the page.
+      const width = Math.max(fit * 0.5, Math.min(fit * 8, grip.view.width * now.far / grip.far));
+      const grown = width / grip.view.width;
+      view = { width, x: grip.x - (grip.x - grip.view.x) * grown, y: grip.y - (grip.y - grip.view.y) * grown };
+    }
+    hold();
+    show();
+  }
+}
+
+function listen() {
+  canvas.onpointerdown = (e) => {
+    if (e.pointerType === "touch") return finger(e);
+    if (active !== null) return;
+    penNear(e);
+    if (moving) { cancelAnimationFrame(moving); moving = 0; redraw(); }
+    active = e.pointerId;
+    canvas.setPointerCapture(active);
+    stroke = [];
+    if (!wiping(e)) strokes.push(stroke);
+    move(e);
+  };
+  const move = (e) => {
+    if (e.pointerId !== active) return;
+    const parts = e.getCoalescedEvents?.() ?? [];
+    const points = (parts.length ? parts : [e]).map(place);
+    if (wiping(e)) return wipe(points);
+    waiting.push(...points);
+    drawing ||= requestAnimationFrame(() => {
+      drawing = 0;
+      settle();
+    });
+  };
+  canvas.onpointermove = (e) => {
+    if (e.pointerType === "touch") finger(e);
+    else {
+      if (e.pointerType === "pen") penNear(e); // also when it only hovers
+      move(e);
+    }
+  };
+  const end = (e) => {
+    if (e.pointerType === "touch") return finger(e);
+    if (e.pointerId !== active) return;
+    cancelAnimationFrame(drawing);
+    drawing = 0;
+    settle();
+    active = null;
+    penLast = e.timeStamp;
+    keep();
+  };
+  canvas.onpointerup = canvas.onpointercancel = end;
+  canvas.oncontextmenu = (e) => e.preventDefault();
+}
+
+const wiping = (e) => erasing || (e.buttons & 32) !== 0; // the pen's own eraser
+function wipe(points) {
+  const before = strokes.length;
+  strokes = strokes.filter((s) => !s.some((a) => points.some((b) => Math.hypot(a[0] - b[0], a[1] - b[1]) < 0.012 * fit / view.width)));
+  if (strokes.length !== before) redraw();
+}
+
+/** The page stays on this tablet until the next one, in case the browser closes it. */
+function keep() {
+  try {
+    localStorage.page = JSON.stringify({ id, strokes: strokes.map((s) => s.map((p) => p.map((n) => +n.toFixed(4)))) });
+  } catch { /* full or not allowed: the page still works */ }
+}
+function start() {
+  try {
+    const kept = JSON.parse(localStorage.page);
+    if (kept.strokes.every((s) => s.every((p) => p.length === 3 && p.every(Number.isFinite)))) ({ id, strokes } = kept);
+  } catch { /* nothing kept */ }
+  id ??= crypto.randomUUID();
+}
+const say = (text, wrong = false) => { $("state").textContent = text; $("state").toggleAttribute("data-wrong", wrong); };
+const LOST = "Not paired with the computer. Your page is kept here: pair again and scan the new code to send it.";
+
+$("eraser").onclick = () => { erasing = !erasing; $("eraser").setAttribute("aria-pressed", erasing); };
+$("whole").onclick = () => { view = null; layout(); };
+$("undo").onclick = () => {
+  if (!strokes.length && cleared) [{ id, strokes }, cleared] = [cleared, null]; // also a new page
+  else strokes.pop();
+  redraw();
+  keep();
+};
+$("clear").onclick = () => {
+  if (!strokes.length) return;
+  cleared = { id, strokes };
+  strokes = [];
+  id = crypto.randomUUID();
+  redraw();
+  keep();
+  say("New page. Undo brings the last one back.");
+};
+/** Only the part with ink, so that small writing stays readable. */
+function picture() {
+  const points = strokes.flat();
+  if (!points.length) return null;
+  const xs = points.map((p) => p[0]), ys = points.map((p) => p[1]), edge = 0.03;
+  const least = (all) => all.reduce((a, b) => Math.min(a, b)) - edge, most = (all) => all.reduce((a, b) => Math.max(a, b)) + edge;
+  const [left, top] = [least(xs), least(ys)], [wide, high] = [most(xs) - left, most(ys) - top];
+  const width = Math.min(1600, 1500 / Math.max(wide, high)); // of a whole page, in pixels
+  const page = document.createElement("canvas");
+  page.width = Math.ceil(wide * width);
+  page.height = Math.ceil(high * width);
+  const to = page.getContext("2d", { alpha: false });
+  to.fillStyle = "#fff";
+  to.fillRect(0, 0, page.width, page.height);
+  drawAll(to, { width, x: -left * width, y: -top * width });
+  return new Promise((done) => page.toBlob(done, "image/png"));
+}
+$("send").onclick = async () => {
+  const body = await picture();
+  if (!body) return say("The page is empty.");
+  $("send").disabled = true;
+  say("Sending…");
+  try {
+    const answer = await fetch(`${location.pathname}?${id}`, { method: "POST", body, signal: AbortSignal.timeout(20000) });
+    if (answer.ok) say("Sent. Check on the computer that it was read correctly. If you change this page and send it again, it replaces the first one.");
+    else say(answer.status === 404 ? LOST : `Not sent (${answer.status}).`, true);
+  } catch { say(LOST, true); }
+  $("send").disabled = false;
+};
+let lost = false;
+async function check() {
+  if (document.hidden) return;
+  const ok = await fetch(location.pathname, { method: "HEAD", signal: AbortSignal.timeout(8000) }).then((a) => a.ok, () => false);
+  if (ok === lost) say(ok ? "Paired." : LOST, !ok);
+  lost = !ok;
+}
+setInterval(check, 15000);
+addEventListener("visibilitychange", check);
+addEventListener("resize", () => { if (active === null) layout(); });
+start();
+layout();
+</script>
+</html>

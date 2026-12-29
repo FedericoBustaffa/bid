@@ -147,20 +147,23 @@ bid-data/
   tutor's replies may quote it. Reviews don't write in the learner memory.
 - **Lesson map** (built): an overlay with the lesson's topic, the status of each concept
   and the current one highlighted.
-- **Handwriting:** a companion that works only when paired with a session.
-  - Photo: send and keep nothing on the phone.
-  - Tablet: plain A4 canvas with a send button and palm rejection.
+- **Handwriting** (tablet built, phone and Android app not yet): **Handwriting** in a chat
+  shows a QR code, and the tablet that scans it can send pages to that chat.
   - Devices (agreed): an Android tablet with its pen, an Android phone.
-  - Network (agreed): only devices on the same network, on any Wi-Fi, never through the
-    internet. Other people share some of those networks, so it listens only while paired,
-    needs the pairing code, and is encrypted. Where the Wi-Fi keeps devices apart, as
-    universities often do, a hotspot replaces it.
-  - Gestures (agreed): only the pen writes, one finger moves the page, two zoom, with empty
-    space around the page. Touches are ignored while the pen is near.
-  - Ink (tested with `prototypes/ink`): in the tablet's browser a plain canvas feels smooth,
-    about 3 ms of delay before the screen. Faster canvases and predicted ink felt the same.
-  - Proposed: that page inside a small Android app that knows the computer from the pairing
-    code, because a browser warns about the computer's own certificate.
+  - Reading: a page is transcribed by the chat's model, mistakes included. The student fixes
+    what was misread, next to the picture, and then sends it. The tutor gets the text and,
+    with that message only, the picture. Only the text is saved and synced.
+  - Network (agreed): only devices on the same private network, never through the internet.
+    The app listens on one address, port 8443, only while paired, with a new secret link each
+    time, always encrypted. Pairing ends by hand, after an hour without use, when the
+    network changes, or with the app. Public addresses are refused. Where the Wi-Fi keeps
+    devices apart, as universities often do, a hotspot replaces it.
+  - Page: only the pen writes, one finger moves the page, two zoom, with empty space around
+    it. Touches are ignored while the pen is near. The page stays on the tablet until the next
+    one. In the tablet's browser a plain canvas adds about 3 ms; faster canvases and
+    predicted ink felt the same (`prototypes/ink`).
+  - Next: a phone page that takes a photo and keeps nothing, and a small Android app that
+    knows the computer's certificate, because the browser warns about it.
 - **Providers:** OpenRouter and Google (built), other API keys later. Each chat keeps
   the provider, model and thinking level of its last reply and can switch at any time; new chats
   start with the last model picked. Subscriptions where allowed;
@@ -180,7 +183,7 @@ bid-data/
 3. Teach mode and note review. (built 2026-12-29)
 4. Practice mode with the code editor and tests. (built 2026-12-29)
 5. Visual panel. (built 2026-12-29)
-6. Handwriting companion, after an early latency prototype.
+6. Handwriting companion: tablet page (built 2026-12-29), phone page, Android app.
 
 The `Learning/` folder is deleted only after you have checked the import.
 
