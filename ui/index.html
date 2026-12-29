@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Break It Down</title>
+    <link rel="stylesheet" href="./src/style.css" />
+  </head>
+  <body>
+    <nav>
+      <button id="new">New chat</button>
+      <ul id="sessions"></ul>
+      <button id="settings-open">Settings</button>
+    </nav>
+    <main>
+      <header>
+        <button id="model" title="Choose a model"></button>
+        <span id="cost" title="Cost of this chat"></span>
+      </header>
+      <div id="scroll"><div id="messages" aria-live="polite"></div></div>
+      <p id="error" role="alert" hidden></p>
+      <form id="composer">
+        <textarea id="input" rows="1" placeholder="Ask something" aria-label="Message"></textarea>
+        <button id="send">Send</button>
+      </form>
+    </main>
+
+    <dialog id="models">
+      <input id="model-search" type="search" placeholder="Search models" aria-label="Search models" />
+      <ul id="model-list"></ul>
+      <p class="hint">Prices are dollars per million tokens, input / output.</p>
+    </dialog>
+
+    <dialog id="settings">
+      <form id="key-form">
+        <label for="key">OpenRouter API key</label>
+        <p class="hint">Stored in this computer's keyring and never synced.</p>
+        <input id="key" type="password" autocomplete="off" />
+        <p id="key-state" class="hint"></p>
+        <div class="row">
+          <button type="button" id="key-remove">Remove key</button>
+          <button type="button" id="settings-close">Close</button>
+          <button id="key-save">Save</button>
+        </div>
+      </form>
+    </dialog>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

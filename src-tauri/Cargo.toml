@@ -1,0 +1,16 @@
+[package]
+name = "bid"
+version = "0.1.0"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+bid-core = { path = "../core" }
+keyring = { version = "3", features = ["sync-secret-service", "crypto-rust", "apple-native", "windows-native"] }
+serde = { version = "1", features = ["derive"] }
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+tokio-util = "0.7"
+uuid = { version = "1", features = ["serde", "v7"] }

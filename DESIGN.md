@@ -1,0 +1,157 @@
+# Break It Down: design
+
+Companion to [proposal.md](proposal.md), written 2026-12-29. **Agreed** means we
+settled it in discussion. **Proposed** means it was suggested and not yet
+confirmed.
+
+## 1. Goal (agreed)
+
+A minimal, study-oriented AI tutor: not a general or coding agent. It teaches,
+reviews notes, examines, and remembers what you know.
+
+## 2. Principles
+
+- **The vault holds notes only** (agreed). Everything the app learns about you
+  lives in the app's own data.
+- **Every claim about you points to evidence** (proposed), and you can correct
+  it.
+- **Guarantees live in code, not in prompts** (proposed). For example, notes are
+  read-only unless you ask for a change.
+
+## 3. Modes
+
+| Mode        | What it does                                                        |
+| ----------- | ------------------------------------------------------------------- |
+| Chat        | Free questions                                                      |
+| Teach       | Probe, plan, teach in small pieces, check before going on           |
+| Practice    | Oral, written and coding exams, no explanations until the debrief   |
+| Note review | Conceptual errors, then gaps, then grammar; images only when asked  |
+
+Teaching and practice sessions are listed apart from ordinary chats.
+
+The behaviour rules start from the existing `AGENTS.md`, `teach` and `practice`
+files in the wiki (proposed), including one question per message.
+
+## 4. Learner memory
+
+### 4.1 What it holds (agreed)
+
+- **Knowledge map:** one graph of concepts and their dependencies across all
+  topics, with a view of how a topic evolves over time.
+- **Profile:** topics tackled, current level, goals, recurring mistakes and the
+  explanations that work for you.
+
+### 4.2 Aging (agreed)
+
+Covering a concept once does not mean you still have it.
+
+- Each concept has a strength that decays with time.
+- Recalls raise it, depending on success, spacing and hints needed.
+- Before a new topic, the app walks its prerequisites and asks about the faded
+  ones.
+- Using a concept correctly inside a new exercise counts as a recall.
+
+Proposed: base the formula on FSRS
+([fsrs-rs](https://github.com/open-spaced-repetition/fsrs-rs)). It was designed
+for flashcards, so it needs tuning for concepts.
+
+### 4.3 Storage (proposed)
+
+SQLite, with its built-in text search. No vector database for now.
+
+| Table            | Holds                                               |
+| ---------------- | --------------------------------------------------- |
+| `concepts`       | name, short description, topic                      |
+| `dependencies`   | which concept requires which                        |
+| `events`         | question, answer, verdict, hints, date              |
+| `memory`         | strength, last recall, next review                  |
+| `misconceptions` | open and resolved, linked to events                 |
+| `sources`        | notes and course pages behind each concept          |
+| `profile`        | goals and preferences                               |
+
+The model queries only what it needs and gets back short summaries, to save
+tokens.
+
+## 5. Synchronization
+
+### 5.1 What is shared (agreed)
+
+Full sync, so that a session can be resumed on another device.
+
+| Data                         | Synced | Where it lives               |
+| ---------------------------- | ------ | ---------------------------- |
+| Shared configuration         | yes    | private GitHub repo          |
+| Learning state               | yes    | private GitHub repo          |
+| Chats and sessions           | yes    | private GitHub repo          |
+| API keys and login tokens    | no     | each device's system keyring |
+| Device settings (e.g. paths) | no     | each device                  |
+
+### 5.2 How (proposed)
+
+A separate repo, rather than a branch of another one:
+
+```
+bid-data/
+├── config/                                   shared settings and tutor rules
+├── events/<device>/YYYY-MM.jsonl             append-only learning history
+└── sessions/<session-id>/<device>.jsonl      append-only messages
+```
+
+- These files are the source of truth. Each device builds its SQLite database
+  from them, and the database is never committed.
+- Changes to concepts, dependencies, goals and your corrections are events too.
+- Each device writes only its own files, so git has no conflicting edits.
+- Each message names the one it follows. If a session is continued on two
+  devices before they sync, it forks into two branches and nothing is lost.
+- Pull at startup, push in the background after each reply, keep working when
+  offline. A device can only resume what the other one managed to push.
+- Only `config/`, `events/` and `sessions/` are ever committed.
+
+### 5.3 Limits
+
+- **Attachments.** Images and PDFs would make the repo grow quickly. Proposed:
+  sync the text, the transcription of handwriting and the path of each course
+  file, not the files themselves.
+- **Deleting.** A deleted chat stays in git history unless the history is
+  rewritten.
+- **No encryption** (agreed). GitHub can read the private repo, and that is
+  accepted.
+
+## 6. Features
+
+- **Math:** parsed as math and rendered with KaTeX. No visible dollar signs.
+- **Visuals** (proposed): SVG, animations and interactive demos as code in one
+  sandboxed panel. No generated video.
+- **Code:** a small Python editor in chat. A reference solution is run to produce
+  expected outputs, and all code runs in a sandbox (proposed).
+- **Course material:** PDF reading, including formulas and figures (proposed).
+  Course files are read-only.
+- **Handwriting:** a companion that works only when paired with a session.
+  - Photo: send and keep nothing on the phone.
+  - Tablet: plain A4 canvas with a send button and palm rejection.
+- **Providers:** OpenRouter and other API keys. Subscriptions where allowed;
+  third-party apps can't use Claude Pro or Max logins.
+
+## 7. Technology (proposed)
+
+- Rust for the core: providers, memory, sync, code execution.
+- A desktop app built with Tauri (agreed), with a small web frontend inside.
+- The companion as a web page first; native only if a prototype lags.
+
+## 8. Build order (proposed)
+
+1. Chat with correct math, through OpenRouter. (built 2026-12-29)
+2. Learner memory and full sync, with a one-time import of `Learning/`.
+3. Teach mode and note review.
+4. Practice mode with the code editor and tests.
+5. Visual panel.
+6. Handwriting companion, after an early latency prototype.
+
+The `Learning/` folder is deleted only after you have checked the import.
+
+## 9. Open questions
+
+- Is paying per token acceptable, or must an existing subscription be usable?
+- Should the companion work only on home Wi-Fi or from anywhere?
+- Which phone and tablet will run it?
+- Which operating systems must the app run on?
