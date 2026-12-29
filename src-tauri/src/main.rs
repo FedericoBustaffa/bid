@@ -5,6 +5,7 @@ use bid_core::{
     openrouter::{Client, Model, BASE_URL},
     render::{is_safe_url, render, Mode},
     session::{Message, Role, Store, Summary},
+    sync::Sync,
 };
 use serde::Serialize;
 use std::{
@@ -14,7 +15,7 @@ use std::{
     sync::Mutex,
     time::{Duration, Instant},
 };
-use tauri::{ipc::Channel, Manager, State};
+use tauri::{ipc::Channel, AppHandle, Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -26,6 +27,7 @@ struct App {
     data: PathBuf,
     store: Store,
     client: Client,
+    sync: Sync,
     settings: Mutex<Settings>,
     running: Mutex<HashMap<Uuid, CancellationToken>>,
 }
@@ -37,6 +39,16 @@ struct Start {
     model: String,
     has_key: bool,
     key_error: Option<String>,
+    repository: Option<String>,
+}
+
+/// Sent to the interface as the `sync` event.
+#[derive(Clone, Default, Serialize)]
+struct SyncState {
+    running: bool,
+    error: Option<String>,
+    /// Something arrived from another device.
+    received: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -113,7 +125,48 @@ async fn start(app: State<'_, App>) -> Result<Start, String> {
         Err(e) => (false, Some(e)),
     };
     let model = app.settings.lock().unwrap().model.clone();
-    Ok(Start { sessions: app.store.list().map_err(text)?, model, has_key, key_error })
+    // Without git the app still works, it just can't sync.
+    let repository = app.sync.remote().await.unwrap_or(None);
+    Ok(Start { sessions: app.store.list().map_err(text)?, model, has_key, key_error, repository })
+}
+
+/// Syncs in the background, if a repository is connected.
+#[tauri::command]
+fn sync_now(handle: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let app = handle.state::<App>();
+        if !matches!(app.sync.remote().await, Ok(Some(_))) {
+            return;
+        }
+        let _ = handle.emit("sync", SyncState { running: true, ..Default::default() });
+        let result = app.sync.sync().await;
+        let received = matches!(result, Ok(true));
+        let error = result.err().or_else(|| if received { reload_settings(&app).err() } else { None });
+        let _ = handle.emit("sync", SyncState { running: false, error, received });
+    });
+}
+
+fn reload_settings(app: &App) -> Result<(), String> {
+    let mut settings = app.settings.lock().unwrap();
+    *settings = Settings::load(&app.data).map_err(text)?;
+    Ok(())
+}
+
+/// Connects to a repository, or disconnects when the address is empty.
+#[tauri::command]
+async fn set_repository(app: State<'_, App>, address: String) -> Result<Option<String>, String> {
+    if address.trim().is_empty() {
+        app.sync.disconnect().await?;
+    } else {
+        app.sync.connect(&address).await?;
+        reload_settings(&app)?;
+    }
+    app.sync.remote().await
+}
+
+#[tauri::command]
+fn current_model(app: State<'_, App>) -> String {
+    app.settings.lock().unwrap().model.clone()
 }
 
 #[tauri::command]
@@ -132,11 +185,14 @@ async fn models(app: State<'_, App>) -> Result<Vec<Model>, String> {
 }
 
 #[tauri::command]
-async fn set_model(app: State<'_, App>, model: String) -> Result<(), String> {
-    let mut settings = app.settings.lock().unwrap();
-    let changed = Settings { model };
-    changed.save(&app.data).map_err(text)?;
-    *settings = changed;
+async fn set_model(handle: AppHandle, app: State<'_, App>, model: String) -> Result<(), String> {
+    {
+        let mut settings = app.settings.lock().unwrap();
+        let changed = Settings { model };
+        changed.save(&app.data).map_err(text)?;
+        *settings = changed;
+    }
+    sync_now(handle);
     Ok(())
 }
 
@@ -174,6 +230,7 @@ fn stop(app: State<'_, App>, session: Uuid) {
 /// Sends a message, or asks again for the last reply when there is no text.
 #[tauri::command]
 async fn send(
+    handle: AppHandle,
     app: State<'_, App>,
     session: Option<Uuid>,
     message: Option<String>,
@@ -193,6 +250,7 @@ async fn send(
     }
     let result = reply(&app, &key, session, new, message, &cancel, &updates).await;
     app.running.lock().unwrap().remove(&session);
+    sync_now(handle);
     result
 }
 
@@ -258,6 +316,7 @@ fn main() {
             app.manage(App {
                 store: Store::new(&data, config::device_id(&local)?),
                 client: Client::new(base)?,
+                sync: Sync::new(&data),
                 settings: Mutex::new(Settings::load(&data)?),
                 running: Mutex::default(),
                 data,
@@ -265,7 +324,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            start, sessions, open_session, models, set_model, set_key, open_link, stop, send
+            start, sync_now, set_repository, current_model, sessions, open_session, models, set_model, set_key, open_link, stop, send
         ])
         .run(tauri::generate_context!())
         .expect("the window could not be opened");

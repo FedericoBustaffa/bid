@@ -1,10 +1,12 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { drawMath } from "./math";
 
 interface Summary { id: string; title: string; updated: number }
 interface Shown { role: "user" | "assistant"; html: string; model: string | null; cost: number | null; incomplete: string | null }
 interface Model { id: string; name: string; input_price: number; output_price: number }
-interface Start { sessions: Summary[]; model: string; hasKey: boolean; keyError: string | null }
+interface Start { sessions: Summary[]; model: string; hasKey: boolean; keyError: string | null; repository: string | null }
+interface SyncState { running: boolean; error: string | null; received: boolean }
 type Update = { kind: "started"; session: string; messages: Shown[] } | { kind: "text"; html: string };
 interface Outcome { messages: Shown[]; error: string | null }
 
@@ -238,6 +240,65 @@ async function saveKey(key: string) {
   }
 }
 
+let lastSync = 0;
+
+function repoState(repository: string | null) {
+  $<HTMLInputElement>("repo").value = repository ?? "";
+  $<HTMLInputElement>("repo").readOnly = repository !== null;
+  $("repo-state").textContent = repository ? "Connected." : "";
+  $("repo-save").hidden = repository !== null;
+  $("repo-remove").hidden = $("sync").hidden = repository === null;
+}
+
+function drawSync(state: SyncState) {
+  $("sync").textContent = state.running ? "Syncing…" : (state.error ?? "Synced");
+  $("sync").toggleAttribute("data-error", state.error !== null);
+}
+
+async function setRepository(address: string) {
+  const buttons = [$<HTMLButtonElement>("repo-save"), $<HTMLButtonElement>("repo-remove")];
+  buttons.forEach((b) => (b.disabled = true));
+  $("repo-state").textContent = address ? "Connecting…" : "";
+  try {
+    repoState(await invoke<string | null>("set_repository", { address }));
+    drawSync({ running: false, error: null, received: false });
+    await showReceived();
+  } catch (e) {
+    $("repo-state").textContent = String(e);
+  }
+  buttons.forEach((b) => (b.disabled = false));
+}
+
+/** Shows what another device sent, without disturbing a reply on its way. */
+async function showReceived() {
+  setModel(await invoke<string>("current_model"));
+  await refreshSessions();
+  const open = chat;
+  if (!open.id || open.live !== null) return;
+  const messages = await invoke<Shown[]>("open_session", { session: open.id });
+  if (chat !== open || open.live !== null || JSON.stringify(messages) === JSON.stringify(open.messages)) return;
+  const [follow, top] = [nearBottom(), scroller.scrollTop];
+  open.messages = messages;
+  draw();
+  if (follow) toBottom();
+  else scroller.scrollTop = top;
+}
+
+function syncNow() {
+  lastSync = Date.now();
+  invoke("sync_now").catch(fail);
+}
+
+$("sync").onclick = syncNow;
+$("repo-remove").onclick = () => setRepository("");
+$("repo-form").onsubmit = (event) => {
+  event.preventDefault();
+  const address = $<HTMLInputElement>("repo").value.trim();
+  if (address) setRepository(address);
+};
+// Coming back to the window is when work from another device matters.
+window.addEventListener("focus", () => { if (Date.now() - lastSync > 60_000) syncNow(); });
+
 $("new").onclick = () => { chat = blank(); draw(); input.focus(); };
 $("composer").onsubmit = (event) => {
   event.preventDefault();
@@ -287,10 +348,16 @@ document.addEventListener("click", (event) => {
 });
 
 try {
+  await listen<SyncState>("sync", ({ payload }) => {
+    drawSync(payload);
+    if (payload.received) showReceived().catch(fail);
+  });
   const state = await invoke<Start>("start");
   setModel(state.model);
   drawSessions(state.sessions);
   keyState(state.hasKey);
+  repoState(state.repository);
+  syncNow();
   if (state.keyError) $("key-state").textContent = state.keyError;
   if (!state.hasKey) settingsDialog.showModal();
   else input.focus();

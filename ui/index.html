@@ -9,6 +9,7 @@
     <nav>
       <button id="new">New chat</button>
       <ul id="sessions"></ul>
+      <button id="sync" class="hint" title="Sync now" hidden></button>
       <button id="settings-open">Settings</button>
     </nav>
     <main>
@@ -38,10 +39,22 @@
         <p id="key-state" class="hint"></p>
         <div class="row">
           <button type="button" id="key-remove">Remove key</button>
-          <button type="button" id="settings-close">Close</button>
-          <button id="key-save">Save</button>
+          <button id="key-save" class="primary">Save key</button>
         </div>
       </form>
+      <hr />
+      <form id="repo-form">
+        <label for="repo">Sync repository</label>
+        <p class="hint">Chats, settings and tutor rules go to this git repository. Make sure it is private.</p>
+        <input id="repo" placeholder="git@github.com:you/bid-data.git" autocomplete="off" spellcheck="false" />
+        <p id="repo-state" class="hint"></p>
+        <div class="row">
+          <button type="button" id="repo-remove">Disconnect</button>
+          <button id="repo-save" class="primary">Connect</button>
+        </div>
+      </form>
+      <hr />
+      <div class="row"><button type="button" id="settings-close">Close</button></div>
     </dialog>
     <script type="module" src="./src/main.ts"></script>
   </body>

@@ -141,7 +141,7 @@ bid-data/
 ## 8. Build order (proposed)
 
 1. Chat with correct math, through OpenRouter. (built 2026-12-29)
-2. Learner memory and full sync, with a one-time import of `Learning/`.
+2. Full sync (built 2026-12-29), then learner memory and map, with a one-time import of `Learning/`.
 3. Teach mode and note review.
 4. Practice mode with the code editor and tests.
 5. Visual panel.
