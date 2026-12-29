@@ -15,6 +15,7 @@
     <main>
       <header>
         <button id="model" title="Choose a model"></button>
+        <select id="effort" title="How much the model thinks before replying" aria-label="Thinking level" hidden></select>
         <span id="cost" title="Cost of this chat"></span>
       </header>
       <div id="scroll"><div id="messages" aria-live="polite"></div></div>
@@ -26,22 +27,15 @@
     </main>
 
     <dialog id="models">
+      <div id="providers" class="field" role="tablist"></div>
       <input id="model-search" type="search" placeholder="Search models" aria-label="Search models" />
       <ul id="model-list"></ul>
-      <p class="hint">Prices are dollars per million tokens, input / output.</p>
+      <p id="model-note" class="hint"></p>
     </dialog>
 
     <dialog id="settings">
-      <form id="key-form">
-        <label for="key">OpenRouter API key</label>
-        <p class="hint">Stored in this computer's keyring and never synced.</p>
-        <input id="key" type="password" autocomplete="off" />
-        <p id="key-state" class="hint"></p>
-        <div class="row">
-          <button type="button" id="key-remove">Remove key</button>
-          <button id="key-save" class="primary">Save key</button>
-        </div>
-      </form>
+      <p class="hint">API keys are stored in this computer's keyring and never synced.</p>
+      <div id="keys"></div>
       <hr />
       <form id="repo-form">
         <label for="repo">Sync repository</label>
@@ -49,7 +43,7 @@
         <input id="repo" placeholder="git@github.com:you/bid-data.git" autocomplete="off" spellcheck="false" />
         <p id="repo-state" class="hint"></p>
         <div class="row">
-          <button type="button" id="repo-remove">Disconnect</button>
+          <button type="button" id="repo-remove" class="remove">Disconnect</button>
           <button id="repo-save" class="primary">Connect</button>
         </div>
       </form>

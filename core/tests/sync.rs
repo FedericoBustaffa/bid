@@ -44,7 +44,7 @@ fn model(device: &Device) -> String {
 }
 
 fn choose(device: &Device, model: &str) {
-    Settings { model: model.into() }.save(&device.data).unwrap();
+    Settings { model: model.into(), ..Default::default() }.save(&device.data).unwrap();
 }
 
 #[tokio::test]

@@ -4,6 +4,7 @@
 //! Each device writes only its own file. Every message names the one it follows,
 //! so files from several devices merge by themselves into a tree.
 
+use crate::provider::Provider;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -40,8 +41,14 @@ pub struct Message {
     pub time: u64,
     pub role: Role,
     pub text: String,
+    /// Who wrote the reply. The last one decides what the chat goes on with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<Provider>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// How hard the model was asked to think. None is the model's own default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
     /// Why the reply is incomplete, if it is.
@@ -52,7 +59,14 @@ pub struct Message {
 impl Message {
     pub fn new(parent: Option<Uuid>, role: Role, text: String) -> Self {
         let time = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-        Self { id: Uuid::now_v7(), parent, time, role, text, model: None, usage: None, incomplete: None }
+        Self { id: Uuid::now_v7(), parent, time, role, text, provider: None, model: None, effort: None, usage: None, incomplete: None }
+    }
+
+    /// Early replies didn't record the provider, but OpenRouter's ids have a slash.
+    pub fn written_with(&self) -> Option<(Provider, &str)> {
+        let model = self.model.as_deref()?;
+        let guess = if model.contains('/') { Provider::OpenRouter } else { Provider::Google };
+        Some((self.provider.unwrap_or(guess), model))
     }
 }
 
@@ -232,6 +246,18 @@ mod tests {
         let path = dir.path().join("sessions").join(id.to_string()).join("b.jsonl");
         fs::write(path, "{\"type\":\"rename\",\"title\":\"x\"}\n").unwrap();
         assert_eq!(texts(&store, id), ["one"]);
+    }
+
+    #[test]
+    fn a_reply_knows_its_provider() {
+        let old = r#"{"id":"01a2c1df-0000-7000-8000-000000000001","parent":null,"time":1,"role":"assistant","text":"x","model":"MODEL"}"#;
+        let read = |model: &str| serde_json::from_str::<Message>(&old.replace("MODEL", model)).unwrap();
+        assert_eq!(read("a/b").written_with(), Some((Provider::OpenRouter, "a/b")));
+        assert_eq!(read("gemini").written_with(), Some((Provider::Google, "gemini")));
+        let mut new = read("a/b");
+        new.provider = Some(Provider::Google);
+        assert_eq!(new.written_with(), Some((Provider::Google, "a/b")));
+        assert!(serde_json::to_string(&new).unwrap().contains(r#""provider":"google""#));
     }
 
     #[test]

@@ -129,7 +129,9 @@ bid-data/
 - **Handwriting:** a companion that works only when paired with a session.
   - Photo: send and keep nothing on the phone.
   - Tablet: plain A4 canvas with a send button and palm rejection.
-- **Providers:** OpenRouter and other API keys. Subscriptions where allowed;
+- **Providers:** OpenRouter and Google (built), other API keys later. Each chat keeps
+  the provider, model and thinking level of its last reply and can switch at any time; new chats
+  start with the last model picked. Subscriptions where allowed;
   third-party apps can't use Claude Pro or Max logins.
 
 ## 7. Technology (proposed)

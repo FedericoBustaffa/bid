@@ -1,19 +1,24 @@
 //! Settings shared between devices, and this device's own identity.
 
+use crate::provider::Provider;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{fs, io, path::Path};
 
 pub const DEFAULT_TUTOR: &str = include_str!("tutor.md");
 
+/// What a new chat starts with: the last model picked.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub provider: Provider,
     pub model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { model: "anthropic/claude-sonnet-5.6".into() }
+        Self { provider: Provider::OpenRouter, model: "anthropic/claude-sonnet-5.6".into(), effort: None }
     }
 }
 

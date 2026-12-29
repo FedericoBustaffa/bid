@@ -3,9 +3,12 @@ import { listen } from "@tauri-apps/api/event";
 import { drawMath } from "./math";
 
 interface Summary { id: string; title: string; updated: number }
-interface Shown { role: "user" | "assistant"; html: string; model: string | null; cost: number | null; incomplete: string | null }
-interface Model { id: string; name: string; input_price: number; output_price: number }
-interface Start { sessions: Summary[]; model: string; hasKey: boolean; keyError: string | null; repository: string | null }
+interface Shown { role: "user" | "assistant"; html: string; provider: Provider | null; model: string | null; effort: string | null; cost: number | null; tokens: number | null; incomplete: string | null }
+type Provider = "openrouter" | "google";
+interface Choice { provider: Provider; model: string; effort?: string | null }
+interface Model { provider: Provider; id: string; name: string; price: [number, number] | null; efforts: string[]; default_effort: string | null }
+interface KeyState { provider: Provider; name: string; saved: boolean; variable: string | null; error: string | null }
+interface Start { sessions: Summary[]; choice: Choice; keys: KeyState[]; repository: string | null }
 interface SyncState { running: boolean; error: string | null; received: boolean }
 type Update = { kind: "started"; session: string; messages: Shown[] } | { kind: "text"; html: string };
 interface Outcome { messages: Shown[]; error: string | null }
@@ -19,14 +22,18 @@ const modelsDialog = $<HTMLDialogElement>("models");
 const settingsDialog = $<HTMLDialogElement>("settings");
 
 /** What a chat shows: its messages, the reply arriving now, and its last error. */
-interface Chat { id: string | null; messages: Shown[]; live: string | null; error: string | null }
+interface Chat { id: string | null; messages: Shown[]; live: string | null; error: string | null; choice: Choice }
 
-const blank = (): Chat => ({ id: null, messages: [], live: null, error: null });
+/** What new chats start with: the last model picked. */
+let preferred: Choice = { provider: "openrouter", model: "" };
+const blank = (): Chat => ({ id: null, messages: [], live: null, error: null, choice: preferred });
 let chat = blank();
 /** Chats with a reply on its way, which go on while another one is open. */
 const busy = new Map<string, Chat>();
-let model = "";
-let models: Model[] = [];
+const providerNames: Record<Provider, string> = { openrouter: "OpenRouter", google: "Google" };
+const models = new Map<Provider, Model[]>();
+/** The list open in the picker. */
+let tab: Provider = "openrouter";
 
 function element(tag: string, className: string, text = "") {
   const node = document.createElement(tag);
@@ -49,7 +56,7 @@ function draw() {
       node.append(body(m.html));
       if (m.role === "assistant") {
         const last = i === chat.messages.length - 1;
-        const foot = element("footer", "", [m.model, m.incomplete && `Incomplete: ${m.incomplete}`].filter(Boolean).join(" · "));
+        const foot = element("footer", "", [m.model, m.effort && `thinking ${effortName(m.effort)}`, m.incomplete && `Incomplete: ${m.incomplete}`].filter(Boolean).join(" · "));
         if (last && chat.live === null) foot.append(retryButton("Reply again"));
         node.append(foot);
       }
@@ -65,7 +72,12 @@ function draw() {
     list.append(retryButton("Try again"));
   }
   const cost = chat.messages.reduce((sum, m) => sum + (m.cost ?? 0), 0);
-  $("cost").textContent = cost ? `$${cost.toFixed(cost < 0.01 ? 4 : 2)}` : "";
+  const tokens = chat.messages.reduce((sum, m) => sum + (m.tokens ?? 0), 0);
+  $("cost").textContent = [
+    cost && `$${cost.toFixed(cost < 0.01 ? 4 : 2)}`,
+    tokens && `${tokens.toLocaleString("en")} tokens`,
+  ].filter(Boolean).join(" + ");
+  drawChoice();
   drawState();
 }
 
@@ -124,6 +136,7 @@ async function open(id: string) {
     chat = opened;
     try {
       opened.messages = await invoke<Shown[]>("open_session", { session: id });
+      opened.choice = lastUsed(opened.messages) ?? opened.choice;
     } catch (e) {
       opened.error = String(e);
     }
@@ -160,7 +173,7 @@ async function send(message: string | null) {
   };
   let outcome: Outcome | null = null;
   try {
-    outcome = await invoke<Outcome>("send", { session: target.id, message, updates });
+    outcome = await invoke<Outcome>("send", { session: target.id, message, choice: target.choice, updates });
   } catch (e) {
     target.error = String(e);
   }
@@ -191,27 +204,59 @@ function setInput(text: string) {
   input.style.height = `${input.scrollHeight}px`;
 }
 
-function setModel(id: string) {
-  model = id;
-  $("model").textContent = models.find((m) => m.id === id)?.name ?? id;
+const isChosen = (m: Model) => m.id === chat.choice.model && m.provider === chat.choice.provider;
+
+/** A chat goes on with whatever wrote its last reply. */
+function lastUsed(messages: Shown[]): Choice | null {
+  const last = messages.findLast((m) => m.provider && m.model);
+  return last ? { provider: last.provider!, model: last.model!, effort: last.effort } : null;
+}
+
+function drawChoice() {
+  const { provider, model } = chat.choice;
+  const known = models.get(provider)?.find(isChosen);
+  const name = known?.name ?? model;
+  $("model").textContent = `${providerNames[provider]} · ${name}`;
+
+  const select = $<HTMLSelectElement>("effort");
+  select.hidden = !known?.efforts.length;
+  if (!known) return;
+  // Another model may not have the level picked before.
+  if (chat.choice.effort && !known.efforts.includes(chat.choice.effort)) chat.choice = { ...chat.choice, effort: null };
+  const standard = known.default_effort ? `default (${effortName(known.default_effort)})` : "default";
+  select.replaceChildren(
+    new Option(`Thinking: ${standard}`, ""),
+    ...known.efforts.map((e) => new Option(`Thinking: ${effortName(e)}`, e)),
+  );
+  select.value = chat.choice.effort ?? "";
+}
+
+const effortName = (effort: string) => ({ none: "off", xhigh: "very high" })[effort] ?? effort;
+
+/** Applies to this chat and to new ones. */
+async function choose(choice: Choice) {
+  chat.choice = choice;
+  drawChoice();
+  preferred = chat.choice;
+  try {
+    await invoke("set_choice", { choice: preferred });
+  } catch (e) {
+    fail(e);
+  }
 }
 
 function drawModels() {
   const words = $<HTMLInputElement>("model-search").value.toLowerCase().split(/\s+/);
-  const found = models.filter((m) => words.every((w) => `${m.name} ${m.id}`.toLowerCase().includes(w)));
+  const list = models.get(tab) ?? [];
+  const found = list.filter((m) => words.every((w) => `${m.name} ${m.id}`.toLowerCase().includes(w)));
   const items = found.map((m) => {
     const item = document.createElement("li");
     const button = element("button", "", m.name);
-    button.append(element("small", "", `${+m.input_price.toFixed(3)} / ${+m.output_price.toFixed(3)}`));
-    button.toggleAttribute("data-open", m.id === model);
-    button.onclick = async () => {
+    button.append(element("small", "", m.price ? m.price.map((p) => +p.toFixed(3)).join(" / ") : ""));
+    button.toggleAttribute("data-open", isChosen(m));
+    button.onclick = () => {
       modelsDialog.close();
-      try {
-        await invoke("set_model", { model: m.id });
-        setModel(m.id);
-      } catch (e) {
-        fail(e);
-      }
+      choose({ provider: m.provider, model: m.id, effort: chat.choice.effort });
     };
     item.append(button);
     return item;
@@ -219,25 +264,69 @@ function drawModels() {
   $("model-list").replaceChildren(...(items.length ? items : [element("li", "hint", "No model found")]));
 }
 
-async function loadModels() {
-  models = await invoke<Model[]>("models");
-  setModel(model);
+async function loadModels(provider: Provider) {
+  if (!models.has(provider)) models.set(provider, await invoke<Model[]>("models", { provider }));
+  drawChoice();
 }
 
-function keyState(saved: boolean) {
-  $("key-state").textContent = saved ? "A key is saved." : "No key saved yet.";
-  $("key-remove").hidden = !saved;
-}
-
-async function saveKey(key: string) {
+async function showTab(provider: Provider) {
+  tab = provider;
+  $("providers").replaceChildren(...(Object.keys(providerNames) as Provider[]).map((p) => {
+    const button = element("button", "", providerNames[p]);
+    button.setAttribute("role", "tab");
+    button.setAttribute("aria-selected", String(p === tab));
+    button.onclick = () => showTab(p);
+    return button;
+  }));
+  $("model-note").textContent = provider === "google"
+    ? "Google does not report prices."
+    : "Prices are dollars per million tokens, input / output.";
+  $("model-list").replaceChildren(element("li", "hint", "Loading…"));
+  $("model-search").focus();
   try {
-    keyState(await invoke<boolean>("set_key", { key }));
-    $<HTMLInputElement>("key").value = "";
-    return true;
+    await loadModels(provider);
+    if (tab === provider) drawModels();
   } catch (e) {
-    $("key-state").textContent = String(e);
-    return false;
+    if (tab === provider) $("model-list").replaceChildren(element("li", "hint", String(e)));
   }
+}
+
+function drawKeys(keys: KeyState[]) {
+  $("keys").replaceChildren(...keys.map(keyForm));
+}
+
+function keyForm(state: KeyState): HTMLElement {
+  const form = element("form", "key") as HTMLFormElement;
+  const label = element("label", "", `${state.name} API key`) as HTMLLabelElement;
+  const field = document.createElement("input");
+  field.type = "password";
+  field.autocomplete = "off";
+  field.id = label.htmlFor = `key-${state.provider}`;
+  const save = element("button", "primary", "Save") as HTMLButtonElement;
+  const remove = element("button", "", "Remove") as HTMLButtonElement;
+  remove.type = "button";
+  remove.hidden = !state.saved;
+  const row = element("div", "field");
+  row.append(field, remove, save);
+  const note = element("p", "hint", state.error ?? (
+    state.saved ? "A key is saved."
+    : state.variable ? `Using ${state.variable} from your environment.`
+    : "No key yet."));
+  const store = async (key: string) => {
+    try {
+      form.replaceWith(keyForm(await invoke<KeyState>("set_key", { provider: state.provider, key })));
+      models.delete(state.provider); // the list depends on the key
+    } catch (e) {
+      note.textContent = String(e);
+    }
+  };
+  remove.onclick = () => store("");
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    if (field.value.trim()) store(field.value.trim());
+  };
+  form.append(label, row, note);
+  return form;
 }
 
 let lastSync = 0;
@@ -271,7 +360,9 @@ async function setRepository(address: string) {
 
 /** Shows what another device sent, without disturbing a reply on its way. */
 async function showReceived() {
-  setModel(await invoke<string>("current_model"));
+  preferred = await invoke<Choice>("current_choice");
+  if (!chat.id && chat.live === null) chat.choice = preferred;
+  drawChoice();
   await refreshSessions();
   const open = chat;
   if (!open.id || open.live !== null) return;
@@ -279,6 +370,7 @@ async function showReceived() {
   if (chat !== open || open.live !== null || JSON.stringify(messages) === JSON.stringify(open.messages)) return;
   const [follow, top] = [nearBottom(), scroller.scrollTop];
   open.messages = messages;
+  open.choice = lastUsed(messages) ?? open.choice;
   draw();
   if (follow) toBottom();
   else scroller.scrollTop = top;
@@ -314,28 +406,15 @@ input.onkeydown = (event) => {
   event.preventDefault();
   if (chat.live === null) $<HTMLFormElement>("composer").requestSubmit();
 };
-$("model").onclick = async () => {
+$("effort").onchange = () => choose({ ...chat.choice, effort: $<HTMLSelectElement>("effort").value || null });
+$("model").onclick = () => {
   $<HTMLInputElement>("model-search").value = "";
   modelsDialog.showModal();
-  try {
-    if (!models.length) {
-      $("model-list").replaceChildren(element("li", "hint", "Loading…"));
-      await loadModels();
-    }
-    drawModels();
-  } catch (e) {
-    $("model-list").replaceChildren(element("li", "hint", String(e)));
-  }
+  showTab(chat.choice.provider);
 };
 $("model-search").oninput = drawModels;
 $("settings-open").onclick = () => settingsDialog.showModal();
 $("settings-close").onclick = () => settingsDialog.close();
-$("key-remove").onclick = () => saveKey("");
-$("key-form").onsubmit = async (event) => {
-  event.preventDefault();
-  const key = $<HTMLInputElement>("key").value.trim();
-  if (key && (await saveKey(key))) settingsDialog.close();
-};
 for (const dialog of [modelsDialog, settingsDialog]) {
   dialog.onclick = (event) => { if (event.target === dialog) dialog.close(); };
 }
@@ -353,15 +432,16 @@ try {
     if (payload.received) showReceived().catch(fail);
   });
   const state = await invoke<Start>("start");
-  setModel(state.model);
+  preferred = chat.choice = state.choice;
+  drawChoice();
   drawSessions(state.sessions);
-  keyState(state.hasKey);
+  drawKeys(state.keys);
   repoState(state.repository);
   syncNow();
-  if (state.keyError) $("key-state").textContent = state.keyError;
-  if (!state.hasKey) settingsDialog.showModal();
+  if (!state.keys.some((k) => k.saved || k.variable)) settingsDialog.showModal();
   else input.focus();
-  loadModels().catch(() => {}); // only for the display name; the picker reports errors
+  // Only for the display names; the picker reports errors.
+  for (const key of state.keys) if (key.saved || key.variable) loadModels(key.provider).catch(() => {});
 } catch (e) {
   fail(e);
 }

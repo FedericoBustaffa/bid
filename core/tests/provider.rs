@@ -1,12 +1,16 @@
-//! The client against a local server that speaks like OpenRouter.
+//! The client against a local server that speaks like the real ones.
 
-use bid_core::{openrouter::{Client, Reply}, session::{Message, Role}};
+use bid_core::{provider::{Client, Provider, Reply}, session::{Message, Role}};
 use std::time::Duration;
 use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpListener};
 use tokio_util::sync::CancellationToken;
 
 /// Answers one request with the given pieces, sent separately. `hang` keeps the connection open.
 async fn chat(status: &str, pieces: Vec<Vec<u8>>, hang: bool, cancel_after: Option<Duration>) -> (Reply, Vec<String>) {
+    chat_with(Provider::OpenRouter, status, pieces, hang, cancel_after).await
+}
+
+async fn chat_with(provider: Provider, status: &str, pieces: Vec<Vec<u8>>, hang: bool, cancel_after: Option<Duration>) -> (Reply, Vec<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let head = format!("HTTP/1.1 {status}\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n");
@@ -33,7 +37,7 @@ async fn chat(status: &str, pieces: Vec<Vec<u8>>, hang: bool, cancel_after: Opti
     }
     let mut seen = Vec::new();
     let history = [Message::new(None, Role::User, "hi".into())];
-    let reply = Client::new(base).unwrap().chat("k", "m", "s", &history, &cancel, |t| seen.push(t.into())).await;
+    let reply = Client::new(provider, base).unwrap().chat("k", "m", None, "s", &history, &cancel, |t| seen.push(t.into())).await;
     (reply, seen)
 }
 
@@ -84,4 +88,49 @@ async fn a_rejected_key() {
 async fn stopping_keeps_what_arrived() {
     let (reply, _) = chat("200 OK", vec![delta("Hel")], true, Some(Duration::from_millis(200))).await;
     assert_eq!((reply.text.as_str(), reply.incomplete.as_deref()), ("Hel", Some("Stopped")));
+}
+
+async fn google(status: &str, pieces: Vec<Vec<u8>>) -> (Reply, Vec<String>) {
+    chat_with(Provider::Google, status, pieces, false, None).await
+}
+
+#[tokio::test]
+async fn google_counts_hidden_reasoning_as_output() {
+    let last = b"data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"},\"finish_reason\":\"stop\"}],\"usage\":{\"completion_tokens\":16,\"prompt_tokens\":15,\"total_tokens\":348}}\n\ndata: [DONE]\n\n";
+    let (reply, _) = google("200 OK", vec![delta("hi"), last.to_vec()]).await;
+    let usage = reply.usage.unwrap();
+    assert_eq!((usage.prompt_tokens, usage.completion_tokens, usage.cost), (15, 333, None));
+}
+
+#[tokio::test]
+async fn private_reasoning_is_never_shown() {
+    let pieces = ["<tho", "ught>let me", " see</thou", "ght>The ", "answer"].map(delta);
+    let (reply, seen) = google("200 OK", pieces.into_iter().chain([STOP.to_vec()]).collect()).await;
+    assert_eq!((reply.text.as_str(), reply.incomplete), ("The answer", None));
+    assert_eq!(seen, ["The ", "The answer"]);
+}
+
+#[tokio::test]
+async fn a_key_google_rejects() {
+    let body = b"[{\"error\":{\"code\":400,\"message\":\"Please pass a valid API key\"}}]";
+    let (reply, _) = google("400 Bad Request", vec![body.to_vec()]).await;
+    assert_eq!(reply.incomplete.unwrap(), "Google rejected the API key. Check it in Settings.");
+}
+
+/// `GEMINI_API_KEY=... cargo test -p bid-core --test provider -- --ignored`
+#[tokio::test]
+#[ignore = "uses a real key"]
+async fn the_real_google() {
+    let key = std::env::var("GEMINI_API_KEY").unwrap();
+    let client = Client::new(Provider::Google, Provider::Google.base_url()).unwrap();
+    let models = client.models(Some(&key)).await.unwrap();
+    println!("{}", models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>().join(" "));
+    let history = [Message::new(None, Role::User, "What is 2+2? One word.".into())];
+    for (model, effort) in [("gemini-3.8-flash", "low"), ("gemini-3.8-flash", "high"), ("gemma-4-31b-it", "none")] {
+        let known = models.iter().find(|m| m.id == model).unwrap();
+        assert!(known.efforts.iter().any(|e| e == effort));
+        let reply = client.chat(&key, model, Some(effort), "Be brief.", &history, &CancellationToken::new(), |_| {}).await;
+        println!("{model} {effort}: {reply:?}");
+        assert!(reply.incomplete.is_none() && !reply.text.contains("thought"));
+    }
 }

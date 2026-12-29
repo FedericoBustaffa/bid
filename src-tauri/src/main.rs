@@ -2,7 +2,7 @@
 
 use bid_core::{
     config::{self, Settings},
-    openrouter::{Client, Model, BASE_URL},
+    provider::{Client, Model, Provider},
     render::{is_safe_url, render, Mode},
     session::{Message, Role, Store, Summary},
     sync::Sync,
@@ -26,7 +26,7 @@ const REDRAW: Duration = Duration::from_millis(50);
 struct App {
     data: PathBuf,
     store: Store,
-    client: Client,
+    clients: HashMap<Provider, Client>,
     sync: Sync,
     settings: Mutex<Settings>,
     running: Mutex<HashMap<Uuid, CancellationToken>>,
@@ -36,10 +36,19 @@ struct App {
 #[serde(rename_all = "camelCase")]
 struct Start {
     sessions: Vec<Summary>,
-    model: String,
-    has_key: bool,
-    key_error: Option<String>,
+    choice: Settings,
+    keys: Vec<KeyState>,
     repository: Option<String>,
+}
+
+/// Where a provider's key comes from, never the key itself.
+#[derive(Serialize)]
+struct KeyState {
+    provider: Provider,
+    name: &'static str,
+    saved: bool,
+    variable: Option<&'static str>,
+    error: Option<String>,
 }
 
 /// Sent to the interface as the `sync` event.
@@ -55,8 +64,12 @@ struct SyncState {
 struct Shown {
     role: Role,
     html: String,
+    provider: Option<Provider>,
     model: Option<String>,
+    effort: Option<String>,
     cost: Option<f64>,
+    /// Shown when the provider doesn't report a cost.
+    tokens: Option<u64>,
     incomplete: Option<String>,
 }
 
@@ -79,8 +92,11 @@ fn show(messages: &[Message]) -> Vec<Shown> {
         .map(|m| Shown {
             role: m.role,
             html: render(&m.text, if m.role == Role::User { Mode::Typed } else { Mode::Complete }),
+            provider: m.written_with().map(|(provider, _)| provider),
             model: m.model.clone(),
+            effort: m.effort.clone(),
             cost: m.usage.as_ref().and_then(|u| u.cost),
+            tokens: m.usage.as_ref().filter(|u| u.cost.is_none()).map(|u| u.prompt_tokens + u.completion_tokens),
             incomplete: m.incomplete.clone(),
         })
         .collect()
@@ -97,20 +113,21 @@ fn debug_var(name: &str) -> Option<String> {
 
 /// The system keyring can block, for example while it asks to be unlocked.
 async fn keyring<T: Send + 'static>(
+    provider: Provider,
     action: impl FnOnce(keyring::Entry) -> keyring::Result<T> + Send + 'static,
 ) -> Result<T, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        keyring::Entry::new("break-it-down", "openrouter").and_then(action).map_err(|e| format!("System keyring: {e}"))
+        keyring::Entry::new("break-it-down", &provider.name().to_lowercase()).and_then(action).map_err(|e| format!("System keyring: {e}"))
     })
     .await
     .map_err(text)?
 }
 
-async fn api_key() -> Result<Option<String>, String> {
+async fn saved_key(provider: Provider) -> Result<Option<String>, String> {
     if let Some(key) = debug_var("BID_API_KEY") {
         return Ok(Some(key));
     }
-    keyring(|entry| match entry.get_password() {
+    keyring(provider, |entry| match entry.get_password() {
         Ok(key) => Ok(Some(key)),
         Err(keyring::Error::NoEntry) => Ok(None),
         Err(e) => Err(e),
@@ -118,16 +135,41 @@ async fn api_key() -> Result<Option<String>, String> {
     .await
 }
 
-#[tauri::command]
-async fn start(app: State<'_, App>) -> Result<Start, String> {
-    let (has_key, key_error) = match api_key().await {
+fn environment_key(provider: Provider) -> Option<(&'static str, String)> {
+    provider.key_variables().iter().find_map(|name| {
+        let key = std::env::var(name).ok()?.trim().to_string();
+        (!key.is_empty()).then_some((*name, key))
+    })
+}
+
+/// A key saved in the app wins over one in the environment.
+async fn api_key(provider: Provider) -> Result<Option<String>, String> {
+    let from_environment = environment_key(provider).map(|(_, key)| key);
+    match saved_key(provider).await {
+        Ok(saved) => Ok(saved.or(from_environment)),
+        Err(e) => from_environment.map(Some).ok_or(e),
+    }
+}
+
+async fn key_state(provider: Provider) -> KeyState {
+    let (saved, error) = match saved_key(provider).await {
         Ok(key) => (key.is_some(), None),
         Err(e) => (false, Some(e)),
     };
-    let model = app.settings.lock().unwrap().model.clone();
+    let variable = environment_key(provider).map(|(name, _)| name);
+    KeyState { provider, name: provider.name(), saved, variable, error }
+}
+
+#[tauri::command]
+async fn start(app: State<'_, App>) -> Result<Start, String> {
+    let mut keys = Vec::new();
+    for provider in Provider::ALL {
+        keys.push(key_state(provider).await);
+    }
+    let choice = app.settings.lock().unwrap().clone();
     // Without git the app still works, it just can't sync.
     let repository = app.sync.remote().await.unwrap_or(None);
-    Ok(Start { sessions: app.store.list().map_err(text)?, model, has_key, key_error, repository })
+    Ok(Start { sessions: app.store.list().map_err(text)?, choice, keys, repository })
 }
 
 /// Syncs in the background, if a repository is connected.
@@ -165,8 +207,8 @@ async fn set_repository(app: State<'_, App>, address: String) -> Result<Option<S
 }
 
 #[tauri::command]
-fn current_model(app: State<'_, App>) -> String {
-    app.settings.lock().unwrap().model.clone()
+fn current_choice(app: State<'_, App>) -> Settings {
+    app.settings.lock().unwrap().clone()
 }
 
 #[tauri::command]
@@ -180,17 +222,18 @@ async fn open_session(app: State<'_, App>, session: Uuid) -> Result<Vec<Shown>, 
 }
 
 #[tauri::command]
-async fn models(app: State<'_, App>) -> Result<Vec<Model>, String> {
-    app.client.models().await
+async fn models(app: State<'_, App>, provider: Provider) -> Result<Vec<Model>, String> {
+    let key = api_key(provider).await?;
+    let key = key.ok_or(format!("Add your {} API key in Settings to use its models.", provider.name()))?;
+    app.clients[&provider].models(Some(&key)).await
 }
 
 #[tauri::command]
-async fn set_model(handle: AppHandle, app: State<'_, App>, model: String) -> Result<(), String> {
+async fn set_choice(handle: AppHandle, app: State<'_, App>, choice: Settings) -> Result<(), String> {
     {
         let mut settings = app.settings.lock().unwrap();
-        let changed = Settings { model };
-        changed.save(&app.data).map_err(text)?;
-        *settings = changed;
+        choice.save(&app.data).map_err(text)?;
+        *settings = choice;
     }
     sync_now(handle);
     Ok(())
@@ -198,18 +241,19 @@ async fn set_model(handle: AppHandle, app: State<'_, App>, model: String) -> Res
 
 /// Saves the key, or removes it when empty.
 #[tauri::command]
-async fn set_key(key: String) -> Result<bool, String> {
+async fn set_key(provider: Provider, key: String) -> Result<KeyState, String> {
     let key = key.trim().to_string();
-    keyring(move |entry| {
+    keyring(provider, move |entry| {
         if key.is_empty() {
             return match entry.delete_credential() {
-                Ok(()) | Err(keyring::Error::NoEntry) => Ok(false),
+                Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
                 Err(e) => Err(e),
             };
         }
-        entry.set_password(&key).map(|_| true)
+        entry.set_password(&key)
     })
-    .await
+    .await?;
+    Ok(key_state(provider).await)
 }
 
 #[tauri::command]
@@ -234,9 +278,11 @@ async fn send(
     app: State<'_, App>,
     session: Option<Uuid>,
     message: Option<String>,
+    choice: Settings,
     updates: Channel<Update>,
 ) -> Result<Outcome, String> {
-    let key = api_key().await?.ok_or("Add your OpenRouter API key in Settings first.")?;
+    let name = choice.provider.name();
+    let key = api_key(choice.provider).await?.ok_or(format!("Add your {name} API key in Settings, or choose another model."))?;
     let new = session.is_none();
     let session = session.unwrap_or_else(Uuid::now_v7);
 
@@ -248,7 +294,7 @@ async fn send(
         }
         running.insert(session, cancel.clone());
     }
-    let result = reply(&app, &key, session, new, message, &cancel, &updates).await;
+    let result = reply(&app, &key, choice, session, new, message, &cancel, &updates).await;
     app.running.lock().unwrap().remove(&session);
     sync_now(handle);
     result
@@ -257,6 +303,7 @@ async fn send(
 async fn reply(
     app: &App,
     key: &str,
+    Settings { provider, model, effort }: Settings,
     session: Uuid,
     new: bool,
     message: Option<String>,
@@ -264,7 +311,6 @@ async fn reply(
     updates: &Channel<Update>,
 ) -> Result<Outcome, String> {
     let rules = config::tutor_rules(&app.data).map_err(text)?;
-    let model = app.settings.lock().unwrap().model.clone();
     let mut history = if new { Vec::new() } else { app.store.load(session).map_err(text)? };
     match message {
         Some(typed) => {
@@ -282,9 +328,8 @@ async fn reply(
     let _ = updates.send(Update::Started { session, messages: show(&history) });
 
     let mut drawn: Option<Instant> = None;
-    let reply = app
-        .client
-        .chat(key, &model, &rules, &history, cancel, |so_far| {
+    let reply = app.clients[&provider]
+        .chat(key, &model, effort.as_deref(), &rules, &history, cancel, |so_far| {
             if drawn.map_or(true, |at| at.elapsed() >= REDRAW) {
                 drawn = Some(Instant::now());
                 let _ = updates.send(Update::Text { html: render(so_far, Mode::Streaming) });
@@ -296,7 +341,9 @@ async fn reply(
         return Ok(Outcome { messages: show(&history), error: reply.incomplete });
     }
     let mut message = Message::new(Some(last), Role::Assistant, reply.text);
+    message.provider = Some(provider);
     message.model = Some(model);
+    message.effort = effort;
     message.usage = reply.usage;
     message.incomplete = reply.incomplete;
     app.store.append(session, &message).map_err(|e| format!("The reply could not be saved: {e}"))?;
@@ -312,10 +359,14 @@ fn main() {
                 Some(dir) => (PathBuf::from(&dir).join("data"), PathBuf::from(dir).join("local")),
                 None => (app.path().app_data_dir()?.join("data"), app.path().app_config_dir()?),
             };
-            let base = debug_var("BID_BASE_URL").unwrap_or_else(|| BASE_URL.into());
+            let mut clients = HashMap::new();
+            for provider in Provider::ALL {
+                let base = debug_var("BID_BASE_URL").unwrap_or_else(|| provider.base_url().into());
+                clients.insert(provider, Client::new(provider, base)?);
+            }
             app.manage(App {
                 store: Store::new(&data, config::device_id(&local)?),
-                client: Client::new(base)?,
+                clients,
                 sync: Sync::new(&data),
                 settings: Mutex::new(Settings::load(&data)?),
                 running: Mutex::default(),
@@ -324,7 +375,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            start, sync_now, set_repository, current_model, sessions, open_session, models, set_model, set_key, open_link, stop, send
+            start, sync_now, set_repository, current_choice, sessions, open_session, models, set_choice, set_key, open_link, stop, send
         ])
         .run(tauri::generate_context!())
         .expect("the window could not be opened");
