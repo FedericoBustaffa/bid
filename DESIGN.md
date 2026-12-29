@@ -147,8 +147,8 @@ bid-data/
   tutor's replies may quote it. Reviews don't write in the learner memory.
 - **Lesson map** (built): an overlay with the lesson's topic, the status of each concept
   and the current one highlighted.
-- **Handwriting** (tablet built, phone and Android app not yet): **Handwriting** in a chat
-  shows a QR code, and the tablet that scans it can send pages to that chat.
+- **Handwriting** (built, Android app not yet): **Handwriting** in a chat shows a QR code.
+  The tablet or phone that scans it can send pages to that chat.
   - Devices (agreed): an Android tablet with its pen, an Android phone.
   - Reading: a page is transcribed by the chat's model, mistakes included. The student fixes
     what was misread, next to the picture, and then sends it. The tutor gets the text and,
@@ -162,8 +162,11 @@ bid-data/
     it. Touches are ignored while the pen is near. The page stays on the tablet until the next
     one. In the tablet's browser a plain canvas adds about 3 ms; faster canvases and
     predicted ink felt the same (`prototypes/ink`).
-  - Next: a phone page that takes a photo and keeps nothing, and a small Android app that
-    knows the computer's certificate, because the browser warns about it.
+  - Phone: the same link opens the camera inside the page. The photo goes from there to the
+    computer, without its place and time, and is never a file on the phone. If the browser
+    can't show the camera, the phone's camera app is used, which may keep a copy.
+  - Next: a small Android app for the tablet that knows the computer's certificate, because
+    the browser warns about it.
 - **Providers:** OpenRouter and Google (built), other API keys later. Each chat keeps
   the provider, model and thinking level of its last reply and can switch at any time; new chats
   start with the last model picked. Subscriptions where allowed;
@@ -183,7 +186,7 @@ bid-data/
 3. Teach mode and note review. (built 2026-12-29)
 4. Practice mode with the code editor and tests. (built 2026-12-29)
 5. Visual panel. (built 2026-12-29)
-6. Handwriting companion: tablet page (built 2026-12-29), phone page, Android app.
+6. Handwriting companion: tablet and phone pages (built 2026-12-29), Android app.
 
 The `Learning/` folder is deleted only after you have checked the import.
 

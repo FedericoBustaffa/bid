@@ -1,4 +1,4 @@
-/** Pages written by hand on a paired tablet: they arrive in one chat, are read, checked and sent. */
+/** Pages written on a paired tablet or photographed with a phone: they arrive in one chat, are read, checked and sent. */
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -176,7 +176,7 @@ function receive(id: string, picture: string) {
 function drawDialog(problem = "") {
   const here = paired === host.current();
   const state = $("pair-state");
-  state.textContent = problem || (!paired ? "" : !here ? `The tablet is paired with “${host.title(paired)}”.` : connected ? "Connected. Write on the tablet and press Send there: the page appears in this chat." : "Scan this code with the tablet, on the same network as this computer.");
+  state.textContent = problem || (!paired ? "" : !here ? `Your device is paired with “${host.title(paired)}”.` : connected ? "Connected. What you send from there appears in this chat. Another device can use the same code." : "Scan this code with a tablet to write, or with a phone to photograph paper. It must be on the same network as this computer.");
   state.toggleAttribute("data-error", !!problem);
   if (paired && !here && !problem) {
     const other = paired;
@@ -187,7 +187,7 @@ function drawDialog(problem = "") {
       drawDialog();
     }));
   }
-  $("pair-code").hidden = $("pair-link").hidden = !paired || !here || connected;
+  $("pair-code").hidden = $("pair-link").hidden = !paired || !here;
   $("pair-stop").hidden = !paired;
 }
 

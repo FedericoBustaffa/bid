@@ -12,14 +12,30 @@
   button[aria-pressed=true] { background: #24557a; color: #fff; }
   #state[data-wrong] { color: #a5281b; }
   #state { font-size: 13px; color: #444; flex: 1 1 100%; min-height: 1.3em; }
+  [hidden] { display: none !important; }
+  #status { padding-top: 0; }
+  .swap { margin-left: auto; }
+  #photo-tools button { padding: 12px 20px; }
+  #pick { padding: 12px 20px; border: 1px solid #bbb; border-radius: 8px; }
+  #pick input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+  #camera { flex: 1; min-height: 0; background: #1b1c1e; }
+  #camera video, #camera canvas { position: static; width: 100%; height: 100%; object-fit: contain; }
   main { flex: 1; min-height: 0; position: relative; }
   canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
 </style>
-<nav>
+<nav id="write-tools">
   <button id="eraser" aria-pressed="false">Eraser</button><button id="whole">Whole page</button><button id="undo">Undo</button><button id="clear">New page</button><button id="send">Send</button>
-  <div id="state">Write with the pen. One finger moves the page, two zoom.</div>
+  <button class="swap">Photo</button>
+</nav>
+<nav id="photo-tools" hidden>
+  <button id="shoot">Take photo</button><button id="again" hidden>Again</button><button id="send-photo" hidden>Send</button>
+  <label id="pick" hidden>Take a photo <input type="file" accept="image/*" capture="environment"></label>
+  <button class="swap">Write</button>
+</nav>
+<nav id="status"><div id="state">Write with the pen. One finger moves the page, two zoom.</div>
 </nav>
 <main></main>
+<section id="camera" hidden><video playsinline muted></video><canvas hidden></canvas></section>
 <script>
 const $ = (id) => document.getElementById(id);
 const room = document.querySelector("main"), INK = "#111", WIDTH = 0.0022, TALL = 297 / 210;
@@ -254,13 +270,105 @@ let lost = false;
 async function check() {
   if (document.hidden) return;
   const ok = await fetch(location.pathname, { method: "HEAD", signal: AbortSignal.timeout(8000) }).then((a) => a.ok, () => false);
-  if (ok === lost) say(ok ? "Paired." : LOST, !ok);
+  if (ok === lost) say(ok ? "Paired." : photo ? UNPAIRED : LOST, !ok);
   lost = !ok;
 }
 setInterval(check, 15000);
 addEventListener("visibilitychange", check);
-addEventListener("resize", () => { if (active === null) layout(); });
+addEventListener("resize", () => { if (active === null && !photo) layout(); });
+
+// Photos, for the phone. The picture goes from the camera to the computer and is never a file here.
+const camera = $("camera"), video = camera.querySelector("video"), shot = camera.querySelector("canvas");
+const UNPAIRED = "Not paired with the computer. Pair again and scan the new code.";
+const SIDE = 2000;
+let photo = false, live = null, asked = 0;
+
+function dark() {
+  asked++;
+  live?.getTracks().forEach((t) => t.stop());
+  live = video.srcObject = null;
+}
+const wipeShot = () => { shot.width = shot.height = 0; };
+function stage(taken) {
+  video.hidden = taken;
+  shot.hidden = $("again").hidden = $("send-photo").hidden = !taken;
+  $("shoot").hidden = taken || !live;
+}
+async function aim() {
+  dark();
+  wipeShot();
+  const mine = asked;
+  stage(false);
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 2560 }, height: { ideal: 1440 } } });
+    if (mine !== asked) return stream.getTracks().forEach((t) => t.stop()); // closed meanwhile
+    live = video.srcObject = stream;
+    await video.play();
+    $("pick").hidden = true;
+  } catch (e) {
+    if (mine !== asked) return;
+    dark();
+    $("pick").hidden = false;
+    say("The camera can't be shown here, so the phone's camera app is used. Some of those keep a copy.", true);
+  }
+  stage(false);
+}
+/** Keeps the picture as pixels only: no file, and no place or time in it. */
+function freeze(source, wide, high) {
+  const part = Math.min(1, SIDE / Math.max(wide, high));
+  shot.width = Math.round(wide * part);
+  shot.height = Math.round(high * part);
+  shot.getContext("2d", { alpha: false }).drawImage(source, 0, 0, shot.width, shot.height);
+  dark();
+  stage(true);
+  say("Is it sharp and complete?");
+}
+$("shoot").onclick = () => { if (video.videoWidth) freeze(video, video.videoWidth, video.videoHeight); };
+$("again").onclick = () => { say("Fill the picture with the page."); aim(); };
+$("pick").querySelector("input").onchange = async (e) => {
+  const file = e.target.files[0];
+  e.target.value = "";
+  if (!file) return;
+  try {
+    const picture = await createImageBitmap(file);
+    freeze(picture, picture.width, picture.height);
+  } catch { say("This picture can't be opened.", true); }
+};
+$("send-photo").onclick = async () => {
+  const buttons = [$("send-photo"), $("again")];
+  buttons.forEach((b) => (b.disabled = true));
+  say("Sending…");
+  try {
+    const body = await new Promise((done) => shot.toBlob(done, "image/jpeg", 0.88));
+    const answer = await fetch(`${location.pathname}?${crypto.randomUUID()}`, { method: "POST", body, signal: AbortSignal.timeout(30000) });
+    if (answer.ok) {
+      say("Sent. Check on the computer that it was read correctly.");
+      aim();
+    } else say(answer.status === 404 ? UNPAIRED : `Not sent (${answer.status}).`, true);
+  } catch { say(UNPAIRED, true); }
+  buttons.forEach((b) => (b.disabled = false));
+};
+function swap(to) {
+  photo = to;
+  $("write-tools").hidden = room.hidden = photo;
+  $("photo-tools").hidden = camera.hidden = !photo;
+  say(photo ? "Fill the picture with the page." : "Write with the pen. One finger moves the page, two zoom.");
+  if (photo) aim();
+  else {
+    dark();
+    wipeShot();
+    layout();
+  }
+}
+for (const b of document.querySelectorAll(".swap")) b.onclick = () => swap(!photo);
+// The camera is off whenever the page isn't in view.
+addEventListener("visibilitychange", () => {
+  if (!photo || !shot.hidden) return;
+  if (document.hidden) dark();
+  else aim();
+});
+
 start();
-layout();
+swap(Math.min(screen.width, screen.height) < 600);
 </script>
 </html>

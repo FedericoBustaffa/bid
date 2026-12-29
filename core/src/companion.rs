@@ -1,4 +1,4 @@
-//! Receives handwritten pages from a tablet on the same network, only while it is paired.
+//! Receives handwritten pages and photos from a tablet or phone on the same network, only while it is paired.
 //!
 //! It listens on one private address, encrypted, and answers only to the secret link in
 //! the QR code, which is new at each pairing. It stops by itself when it isn't used.
@@ -176,7 +176,7 @@ async fn watch(address: Ipv4Addr, shared: Arc<Shared>, stop: CancellationToken) 
             _ = tokio::time::sleep(Duration::from_secs(20)) => {}
         }
         if shared.last.lock().unwrap().elapsed() > IDLE {
-            break "The tablet hasn't been used for an hour, so the pairing has ended.";
+            break "The tablet or phone hasn't been used for an hour, so the pairing has ended.";
         }
         if !address.is_loopback() && networks().is_ok_and(|all| all.iter().all(|n| n.address != address)) {
             break "This computer has changed network, so the pairing has ended. Pair again to go on.";
@@ -242,11 +242,13 @@ async fn answer(request: Request<Incoming>, shared: &Shared) -> Result<Response<
             match (id, body) {
                 (Some(id), Ok(Ok(body))) => {
                     let body = body.to_bytes();
-                    if !body.starts_with(b"\x89PNG\r\n\x1a\n") {
-                        return Ok(reply(StatusCode::BAD_REQUEST, ""));
-                    }
+                    let kind = match &body[..] {
+                        [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', ..] => "png",
+                        [0xff, 0xd8, 0xff, ..] => "jpeg",
+                        _ => return Ok(reply(StatusCode::BAD_REQUEST, "")),
+                    };
                     use base64::Engine;
-                    let picture = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(&body));
+                    let picture = format!("data:image/{kind};base64,{}", base64::engine::general_purpose::STANDARD.encode(&body));
                     (shared.tell)(News::Page { id, picture });
                     reply(StatusCode::OK, "")
                 }
@@ -301,6 +303,7 @@ mod tests {
             let id = Uuid::new_v4();
             let send = |query: String, body: Vec<u8>| http.post(format!("{}?{query}", pairing.link)).body(body).send();
             assert_eq!(status(send(id.to_string(), PNG.to_vec()).await.unwrap()), 200);
+            assert_eq!(status(send(id.to_string(), b"\xff\xd8\xff photo".to_vec()).await.unwrap()), 200);
             assert_eq!(status(send(id.to_string(), b"<html>".to_vec()).await.unwrap()), 400);
             assert_eq!(status(send("no".into(), PNG.to_vec()).await.unwrap()), 400);
             // It may cut the connection while the rest is still being sent.
@@ -308,7 +311,8 @@ mod tests {
             let news = news.lock().unwrap();
             assert_eq!(news[0], News::Connected);
             assert!(matches!(&news[1], News::Page { id: i, picture } if *i == id && picture.starts_with("data:image/png;base64,iVBORw0KGgpyZXN0")));
-            assert_eq!(news.len(), 2);
+            assert!(matches!(&news[2], News::Page { picture, .. } if picture.starts_with("data:image/jpeg;base64,")));
+            assert_eq!(news.len(), 3);
         });
     }
 
