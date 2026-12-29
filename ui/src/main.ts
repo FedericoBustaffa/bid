@@ -1,13 +1,14 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { closeKnowledge, openKnowledge, refreshKnowledge } from "./knowledge";
+import { closeKnowledge, onOpenSession, onStudy, openKnowledge, refreshKnowledge } from "./knowledge";
 import { drawMath } from "./math";
 
-interface Summary { id: string; title: string; updated: number }
-interface Shown { role: "user" | "assistant"; html: string; provider: Provider | null; model: string | null; effort: string | null; cost: number | null; tokens: number | null; incomplete: string | null }
+interface Summary { id: string; title: string; updated: number; lesson: boolean }
+interface Recorded { html: string; entries: string[]; undone: boolean }
+interface Shown { role: "user" | "assistant"; html: string; provider: Provider | null; model: string | null; effort: string | null; cost: number | null; tokens: number | null; incomplete: string | null; lesson: string | null; records: Recorded[] }
 type Provider = "openrouter" | "google";
 interface Choice { provider: Provider; model: string; effort?: string | null }
-interface Model { provider: Provider; id: string; name: string; price: [number, number] | null; efforts: string[]; default_effort: string | null }
+interface Model { provider: Provider; id: string; name: string; price: [number, number] | null; efforts: string[]; default_effort: string | null; tools: boolean }
 interface KeyState { provider: Provider; name: string; saved: boolean; variable: string | null; error: string | null }
 interface Start { sessions: Summary[]; choice: Choice; keys: KeyState[]; repository: string | null }
 interface SyncState { running: boolean; error: string | null; received: boolean }
@@ -23,11 +24,11 @@ const modelsDialog = $<HTMLDialogElement>("models");
 const settingsDialog = $<HTMLDialogElement>("settings");
 
 /** What a chat shows: its messages, the reply arriving now, and its last error. */
-interface Chat { id: string | null; messages: Shown[]; live: string | null; error: string | null; choice: Choice }
+interface Chat { id: string | null; messages: Shown[]; live: string | null; error: string | null; choice: Choice; /** In lessons, the topic's id or "". */ lesson: string | null }
 
 /** What new chats start with: the last model picked. */
 let preferred: Choice = { provider: "openrouter", model: "" };
-const blank = (): Chat => ({ id: null, messages: [], live: null, error: null, choice: preferred });
+const blank = (lesson: string | null = null): Chat => ({ id: null, messages: [], live: null, error: null, choice: preferred, lesson });
 let chat = blank();
 /** Chats with a reply on its way, which go on while another one is open. */
 const busy = new Map<string, Chat>();
@@ -55,6 +56,7 @@ function draw() {
     ...chat.messages.map((m, i) => {
       const node = element("article", m.role);
       node.append(body(m.html));
+      if (m.records.length) node.append(recordList(m.records));
       if (m.role === "assistant") {
         const last = i === chat.messages.length - 1;
         const foot = element("footer", "", [m.model, m.effort && `thinking ${effortName(m.effort)}`, m.incomplete && `Incomplete: ${m.incomplete}`].filter(Boolean).join(" · "));
@@ -64,6 +66,10 @@ function draw() {
       return node;
     }),
   );
+  if (chat.lesson !== null && !chat.messages.length) {
+    list.append(element("p", "welcome", "Say what you want to learn and why, and paste any course material you want to follow. What you show you know is recorded, and you can undo it."));
+  }
+  input.placeholder = chat.lesson === null ? "Ask something" : "Answer or ask something";
   if (chat.live !== null) {
     const node = element("article", "assistant");
     node.id = "live";
@@ -95,9 +101,34 @@ function drawState() {
   sendButton.textContent = running ? "Stop" : "Send";
   $("error").textContent = chat.error ?? "";
   $("error").hidden = !chat.error;
-  for (const item of $("sessions").children) {
-    item.toggleAttribute("data-open", (item as HTMLElement).dataset.id === chat.id);
+  for (const item of $("sessions").querySelectorAll("li")) item.toggleAttribute("data-open", item.dataset.id === chat.id);
+}
+
+function recordList(records: Recorded[]) {
+  const all = element("ul", "records");
+  for (const record of records) {
+    const item = element("li", "");
+    const label = element("span", "");
+    label.innerHTML = record.html; // rendered by the Rust side, like the messages
+    drawMath(label);
+    item.append(label);
+    item.toggleAttribute("data-undone", record.undone);
+    if (!record.undone) {
+      const button = element("button", "", "Undo") as HTMLButtonElement;
+      button.onclick = async () => {
+        try {
+          await invoke("undo", { entries: record.entries });
+          record.undone = true;
+          all.replaceWith(recordList(records));
+        } catch (e) {
+          fail(e);
+        }
+      };
+      item.append(button);
+    }
+    all.append(item);
   }
+  return all;
 }
 
 function retryButton(text: string) {
@@ -110,18 +141,22 @@ const nearBottom = () => scroller.scrollHeight - scroller.scrollTop - scroller.c
 const toBottom = () => { scroller.scrollTop = scroller.scrollHeight; };
 
 function drawSessions(sessions: Summary[]) {
-  $("sessions").replaceChildren(
-    ...sessions.map((s) => {
-      const item = document.createElement("li");
-      item.dataset.id = s.id;
-      const button = element("button", "", s.title);
-      button.title = s.title;
-      button.onclick = () => open(s.id);
-      item.append(button);
-      return item;
-    }),
-  );
+  const [lessons, chats] = [sessions.filter((s) => s.lesson), sessions.filter((s) => !s.lesson)];
+  $("lessons-title").hidden = !lessons.length;
+  $("chats-title").hidden = !lessons.length || !chats.length;
+  $("lessons").replaceChildren(...lessons.map(sessionItem));
+  $("chats").replaceChildren(...chats.map(sessionItem));
   drawState();
+}
+
+function sessionItem(s: Summary) {
+  const item = document.createElement("li");
+  item.dataset.id = s.id;
+  const button = element("button", "", s.title);
+  button.title = s.title;
+  button.onclick = () => open(s.id);
+  item.append(button);
+  return item;
 }
 
 async function refreshSessions() {
@@ -139,6 +174,7 @@ async function open(id: string) {
     try {
       opened.messages = await invoke<Shown[]>("open_session", { session: id });
       opened.choice = lastUsed(opened.messages) ?? opened.choice;
+      opened.lesson = opened.messages[0]?.lesson ?? null;
     } catch (e) {
       opened.error = String(e);
     }
@@ -152,6 +188,9 @@ async function open(id: string) {
 async function send(message: string | null) {
   const target = chat;
   if (target.live !== null) return;
+  if (target.lesson !== null && currentModel()?.tools === false) {
+    return fail(`${currentModel()!.name} can't record what you learn. Choose another model for this lesson.`);
+  }
   target.live = "";
   target.error = null;
   if (message !== null) setInput("");
@@ -175,7 +214,7 @@ async function send(message: string | null) {
   };
   let outcome: Outcome | null = null;
   try {
-    outcome = await invoke<Outcome>("send", { session: target.id, message, choice: target.choice, updates });
+    outcome = await invoke<Outcome>("send", { session: target.id, message, choice: target.choice, lesson: target.lesson, updates });
   } catch (e) {
     target.error = String(e);
   }
@@ -208,6 +247,8 @@ function setInput(text: string) {
 
 const isChosen = (m: Model) => m.id === chat.choice.model && m.provider === chat.choice.provider;
 
+const currentModel = () => models.get(chat.choice.provider)?.find(isChosen);
+
 /** A chat goes on with whatever wrote its last reply. */
 function lastUsed(messages: Shown[]): Choice | null {
   const last = messages.findLast((m) => m.provider && m.model);
@@ -216,7 +257,7 @@ function lastUsed(messages: Shown[]): Choice | null {
 
 function drawChoice() {
   const { provider, model } = chat.choice;
-  const known = models.get(provider)?.find(isChosen);
+  const known = currentModel();
   const name = known?.name ?? model;
   $("model").textContent = `${providerNames[provider]} · ${name}`;
 
@@ -238,7 +279,9 @@ const effortName = (effort: string) => ({ none: "off", xhigh: "very high" })[eff
 /** Applies to this chat and to new ones. */
 async function choose(choice: Choice) {
   chat.choice = choice;
+  chat.error = null;
   drawChoice();
+  drawState();
   preferred = chat.choice;
   try {
     await invoke("set_choice", { choice: preferred });
@@ -249,7 +292,7 @@ async function choose(choice: Choice) {
 
 function drawModels() {
   const words = $<HTMLInputElement>("model-search").value.toLowerCase().split(/\s+/);
-  const list = models.get(tab) ?? [];
+  const list = (models.get(tab) ?? []).filter((m) => m.tools || chat.lesson === null);
   const found = list.filter((m) => words.every((w) => `${m.name} ${m.id}`.toLowerCase().includes(w)));
   const items = found.map((m) => {
     const item = document.createElement("li");
@@ -395,7 +438,17 @@ $("repo-form").onsubmit = (event) => {
 window.addEventListener("focus", () => { if (Date.now() - lastSync > 60_000) syncNow(); });
 
 $("knowledge-open").onclick = () => openKnowledge();
-$("new").onclick = () => { closeKnowledge(); chat = blank(); draw(); input.focus(); };
+function begin(lesson: string | null, text = "") {
+  closeKnowledge();
+  chat = blank(lesson);
+  draw();
+  if (text) setInput(text);
+  input.focus();
+}
+$("new").onclick = () => begin(null);
+$("new-lesson").onclick = () => begin("");
+onStudy((topic, name) => begin(topic, `Let's continue with ${name}.`));
+onOpenSession(open);
 $("composer").onsubmit = (event) => {
   event.preventDefault();
   if (chat.live !== null) {

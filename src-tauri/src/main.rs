@@ -4,14 +4,15 @@ use bid_core::{
     config::{self, Settings},
     import,
     learner::{self, Entry, Event, Events, Level, Source, Topic},
-    provider::{Client, Model, Provider},
+    lesson::{self, Lesson},
+    provider::{Client, Model, Provider, Tools},
     render::{is_safe_url, render, Mode},
-    session::{Message, Role, Store, Summary},
+    session::{Message, Recorded, Role, Store, Summary},
     sync::Sync,
 };
 use serde::Serialize;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fmt::Display,
     path::{Path, PathBuf},
     sync::Mutex,
@@ -74,6 +75,16 @@ struct Shown {
     /// Shown when the provider doesn't report a cost.
     tokens: Option<u64>,
     incomplete: Option<String>,
+    lesson: Option<String>,
+    records: Vec<ShownRecord>,
+}
+
+/// Something the reply added to the learner memory.
+#[derive(Clone, Serialize)]
+struct ShownRecord {
+    html: String,
+    entries: Vec<Uuid>,
+    undone: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -89,8 +100,17 @@ struct Outcome {
     error: Option<String>,
 }
 
-fn show(messages: &[Message]) -> Vec<Shown> {
-    messages
+fn show(app: &App, messages: &[Message]) -> Result<Vec<Shown>, String> {
+    let undone = match messages.iter().any(|m| !m.records.is_empty()) {
+        true => learner::retracted(&app.events.load().map_err(text)?),
+        false => HashSet::new(),
+    };
+    let record = |r: &Recorded| ShownRecord {
+        html: inline(&r.label),
+        entries: r.entries.clone(),
+        undone: r.entries.iter().all(|e| undone.contains(e)),
+    };
+    Ok(messages
         .iter()
         .map(|m| Shown {
             role: m.role,
@@ -101,8 +121,15 @@ fn show(messages: &[Message]) -> Vec<Shown> {
             cost: m.usage.as_ref().and_then(|u| u.cost),
             tokens: m.usage.as_ref().filter(|u| u.cost.is_none()).map(|u| u.prompt_tokens + u.completion_tokens),
             incomplete: m.incomplete.clone(),
+            lesson: m.lesson.clone(),
+            records: m.records.iter().map(record).collect(),
         })
-        .collect()
+        .collect())
+}
+
+/// Rendered without the paragraph around it.
+fn inline(s: &str) -> String {
+    render(s, Mode::Complete).trim().trim_start_matches("<p>").trim_end_matches("</p>").into()
 }
 
 fn text(e: impl Display) -> String {
@@ -221,7 +248,7 @@ async fn sessions(app: State<'_, App>) -> Result<Vec<Summary>, String> {
 
 #[tauri::command]
 async fn open_session(app: State<'_, App>, session: Uuid) -> Result<Vec<Shown>, String> {
-    Ok(show(&app.store.load(session).map_err(text)?))
+    show(&app, &app.store.load(session).map_err(text)?)
 }
 
 #[tauri::command]
@@ -272,9 +299,7 @@ async fn knowledge(app: State<'_, App>, at: u64) -> Result<Knowledge, String> {
     let entries = app.events.load().map_err(text)?;
     let mut topics = learner::state(&entries, at);
     let html = |s: &mut String| *s = render(s, Mode::Complete);
-    let short = |s: &mut String| {
-        *s = render(s, Mode::Complete).trim().trim_start_matches("<p>").trim_end_matches("</p>").into()
-    };
+    let short = |s: &mut String| *s = inline(s);
     for topic in &mut topics {
         topic.sheets.clear();
         short(&mut topic.goal);
@@ -300,10 +325,23 @@ async fn sheet(app: State<'_, App>, topic: String, name: String) -> Result<Strin
 /// Your own word on a concept, kept as evidence like everything else.
 #[tauri::command]
 async fn correct(handle: AppHandle, app: State<'_, App>, concept: String, level: Level) -> Result<(), String> {
-    let time = learner::now();
-    let event = Event::Assessed { concept, level, by: Source::You, note: String::new() };
-    app.events.append(&[Entry { id: Uuid::now_v7(), time, event }], time).map_err(text)?;
+    let entry = Entry::new(Event::Assessed { concept, level, by: Source::You, note: String::new() });
+    app.events.append(&[entry], learner::now()).map_err(text)?;
     sync_now(handle);
+    Ok(())
+}
+
+/// Takes back what a reply recorded.
+#[tauri::command]
+async fn undo(handle: AppHandle, app: State<'_, App>, entries: Vec<Uuid>) -> Result<(), String> {
+    take_back(&app, entries)?;
+    sync_now(handle);
+    Ok(())
+}
+
+fn take_back(app: &App, entries: impl IntoIterator<Item = Uuid>) -> Result<(), String> {
+    let undo: Vec<Entry> = entries.into_iter().map(|entry| Entry::new(Event::Retracted { entry })).collect();
+    app.events.append(&undo, learner::now()).map_err(text)?;
     Ok(())
 }
 
@@ -341,6 +379,7 @@ fn stop(app: State<'_, App>, session: Uuid) {
 }
 
 /// Sends a message, or asks again for the last reply when there is no text.
+/// `lesson` makes a new session a lesson, on the topic with that id if not empty.
 #[tauri::command]
 async fn send(
     handle: AppHandle,
@@ -348,6 +387,7 @@ async fn send(
     session: Option<Uuid>,
     message: Option<String>,
     choice: Settings,
+    lesson: Option<String>,
     updates: Channel<Update>,
 ) -> Result<Outcome, String> {
     let name = choice.provider.name();
@@ -363,7 +403,7 @@ async fn send(
         }
         running.insert(session, cancel.clone());
     }
-    let result = reply(&app, &key, choice, session, new, message, &cancel, &updates).await;
+    let result = reply(&app, &key, choice, session, new, message, lesson, &cancel, &updates).await;
     app.running.lock().unwrap().remove(&session);
     sync_now(handle);
     result
@@ -376,34 +416,50 @@ async fn reply(
     session: Uuid,
     new: bool,
     message: Option<String>,
+    lesson: Option<String>,
     cancel: &CancellationToken,
     updates: &Channel<Update>,
 ) -> Result<Outcome, String> {
     let mut rules = config::tutor_rules(&app.data).map_err(text)?;
-    let now = learner::now();
-    let known = learner::summary(&learner::state(&app.events.load().map_err(text)?, now));
-    if !known.is_empty() {
-        rules = format!("{rules}\n\nToday is {}.\n\n{known}", learner::day(now));
-    }
+    let mut entries = app.events.load().map_err(text)?;
     let mut history = if new { Vec::new() } else { app.store.load(session).map_err(text)? };
+    let mut replaced: Vec<Uuid> = Vec::new();
     match message {
         Some(typed) => {
-            let message = Message::new(history.last().map(|m| m.id), Role::User, typed);
+            let mut message = Message::new(history.last().map(|m| m.id), Role::User, typed);
+            message.lesson = history.last().map_or(lesson, |m| m.lesson.clone());
             app.store.append(session, &message).map_err(text)?;
             history.push(message);
         }
         // The new reply becomes a second branch, next to the old one.
         None if history.last().is_some_and(|m| m.role == Role::Assistant) => {
-            history.pop();
+            let old = history.pop().expect("checked above");
+            replaced = old.records.into_iter().flat_map(|r| r.entries).collect();
+            entries.retain(|e| !replaced.contains(&e.id));
         }
         None => {}
     }
-    let Some(last) = history.last().map(|m| m.id) else { return Err("There is nothing to reply to.".into()) };
-    let _ = updates.send(Update::Started { session, messages: show(&history) });
+    let Some(last) = history.last() else { return Err("There is nothing to reply to.".into()) };
+    let (last, topic) = (last.id, last.lesson.clone());
+
+    let now = learner::now();
+    let known = learner::summary(&learner::state(&entries, now));
+    let mut lesson = topic.map(|topic| Lesson::new(session, topic, entries));
+    if lesson.is_some() {
+        rules = format!("{rules}\n\n{}", config::TEACH);
+    }
+    rules = format!("{rules}\n\nToday is {}.\n\n{known}", learner::day(now));
+    if let Some(lesson) = &lesson {
+        rules = format!("{rules}\n\n{}", lesson.context());
+    }
+    let _ = updates.send(Update::Started { session, messages: show(app, &history)? });
 
     let mut drawn: Option<Instant> = None;
+    let list = lesson::tools();
+    let mut run = lesson.as_mut().map(|lesson| |name: &str, arguments: &str| lesson.run(name, arguments));
+    let tools = run.as_mut().map(|run| Tools { list: &list, run });
     let reply = app.clients[&provider]
-        .chat(key, &model, effort.as_deref(), &rules, &history, cancel, |so_far| {
+        .chat(key, &model, effort.as_deref(), &rules, &history, tools, cancel, |so_far| {
             if drawn.map_or(true, |at| at.elapsed() >= REDRAW) {
                 drawn = Some(Instant::now());
                 let _ = updates.send(Update::Text { html: render(so_far, Mode::Streaming) });
@@ -412,7 +468,7 @@ async fn reply(
         .await;
 
     if reply.text.is_empty() {
-        return Ok(Outcome { messages: show(&history), error: reply.incomplete });
+        return Ok(Outcome { messages: show(app, &history)?, error: reply.incomplete });
     }
     let mut message = Message::new(Some(last), Role::Assistant, reply.text);
     message.provider = Some(provider);
@@ -420,9 +476,17 @@ async fn reply(
     message.effort = effort;
     message.usage = reply.usage;
     message.incomplete = reply.incomplete;
+    if let Some(lesson) = &lesson {
+        message.lesson = Some(lesson.topic.clone());
+        message.records = lesson.records.clone();
+    }
     app.store.append(session, &message).map_err(|e| format!("The reply could not be saved: {e}"))?;
+    take_back(app, replaced)?;
+    if let Some(lesson) = &lesson {
+        app.events.append(lesson.added(), learner::now()).map_err(|e| format!("The learner memory could not be saved: {e}"))?;
+    }
     history.push(message);
-    Ok(Outcome { messages: show(&history), error: None })
+    Ok(Outcome { messages: show(app, &history)?, error: None })
 }
 
 fn main() {
@@ -452,7 +516,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             start, sync_now, set_repository, current_choice, sessions, open_session, models, set_choice, set_key, open_link, stop, send,
-            knowledge, sheet, correct, import_learning
+            knowledge, sheet, correct, undo, import_learning
         ])
         .run(tauri::generate_context!())
         .expect("the window could not be opened");

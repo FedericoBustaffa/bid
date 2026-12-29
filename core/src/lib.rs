@@ -3,6 +3,7 @@
 pub mod config;
 pub mod import;
 pub mod learner;
+pub mod lesson;
 mod log;
 pub mod provider;
 pub mod render;

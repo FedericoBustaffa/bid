@@ -32,6 +32,12 @@ Teaching and practice sessions are listed apart from ordinary chats.
 The behaviour rules start from the existing `AGENTS.md`, `teach` and `practice`
 files in the wiki (proposed), including one question per message.
 
+In a lesson the tutor writes to the learner memory through tools (built): open a
+topic, save a plan, record an answer, set a level, record a misconception, save a
+theory sheet. The app checks each one: a concept is known only after two correct
+answers, and a plan can't have unknown or circular dependencies. Each reply shows
+what it recorded, with an undo. Models without tool support can't be used in lessons.
+
 ## 4. Learner memory
 
 ### 4.1 What it holds (agreed)
@@ -63,8 +69,9 @@ of truth, so SQLite can be added later, for example to search notes and PDFs.
 The tutor gets a summary in its instructions: concepts by status, and open
 misconceptions. It goes to whichever provider the chat uses.
 
-Concepts that appear in several topics are still separate. Joining them into one
-graph is left for step 3, when the tutor can propose which are the same.
+A concept can require one from another topic, so new topics build on old ones.
+Imported concepts that appear in several topics are still separate, and the map
+shows one topic at a time.
 
 ## 5. Synchronization
 
@@ -137,8 +144,8 @@ bid-data/
 
 1. Chat with correct math, through OpenRouter. (built 2026-12-29)
 2. Full sync, learner memory and map, with a one-time import of `Learning/`. (built
-   2026-12-29; the tutor reads the memory, but adds to it only from step 3)
-3. Teach mode and note review.
+   2026-12-29)
+3. Teach mode (built 2026-12-29, without reading course files) and note review.
 4. Practice mode with the code editor and tests.
 5. Visual panel.
 6. Handwriting companion, after an early latency prototype.

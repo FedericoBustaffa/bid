@@ -44,7 +44,7 @@ struct Node {
 impl Import {
     fn add(&mut self, time: u64, event: Event) {
         let content = format!("{time}{}", serde_json::to_string(&event).expect("events are plain data"));
-        self.entries.push(Entry { id: Uuid::new_v5(&NAMESPACE, content.as_bytes()), time, event });
+        self.entries.push(Entry { id: Uuid::new_v5(&NAMESPACE, content.as_bytes()), time, session: None, event });
     }
 
     fn topic(&mut self, dir: &Path) -> io::Result<()> {
@@ -256,7 +256,7 @@ fn words(text: &str) -> HashSet<String> {
         .collect()
 }
 
-fn slug(text: &str) -> String {
+pub(crate) fn slug(text: &str) -> String {
     let mapped: String = text.to_lowercase().chars().map(|c| if c.is_alphanumeric() { c } else { ' ' }).collect();
     mapped.split_whitespace().collect::<Vec<_>>().join("-")
 }

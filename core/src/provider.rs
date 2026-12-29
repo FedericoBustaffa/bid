@@ -63,6 +63,16 @@ pub struct Reply {
     pub incomplete: Option<String>,
 }
 
+/// What the model may do besides writing. `run` gets a tool's name and its arguments
+/// as JSON, and returns what to tell the model.
+pub struct Tools<'a> {
+    pub list: &'a Value,
+    pub run: &'a mut (dyn FnMut(&str, &str) -> String + Send),
+}
+
+/// How many times a model may use tools before it has to finish its reply.
+const ROUNDS: usize = 8;
+
 #[derive(Clone, Serialize)]
 pub struct Model {
     pub provider: Provider,
@@ -73,6 +83,8 @@ pub struct Model {
     /// Thinking levels to choose from, lowest first. Empty when there is no choice.
     pub efforts: Vec<String>,
     pub default_effort: Option<String>,
+    /// It can use tools, which lessons need.
+    pub tools: bool,
 }
 
 impl Client {
@@ -120,6 +132,7 @@ impl Client {
                     price: None,
                     efforts: if m["thinking"] == json!(true) { google_efforts(id) } else { Vec::new() },
                     default_effort: None,
+                    tools: true,
                 })
             })
             .collect();
@@ -151,6 +164,7 @@ impl Client {
                     price: Some((price(m, "prompt"), price(m, "completion"))),
                     efforts: openrouter_efforts(&m["reasoning"]),
                     default_effort: m["reasoning"]["default_effort"].as_str().map(Into::into),
+                    tools: m["supported_parameters"].as_array().is_some_and(|all| all.contains(&json!("tools"))),
                 })
             })
             .collect())
@@ -164,6 +178,7 @@ impl Client {
         effort: Option<&str>,
         system: &str,
         history: &[Message],
+        tools: Option<Tools<'_>>,
         cancel: &CancellationToken,
         mut on_text: impl FnMut(&str),
     ) -> Reply {
@@ -171,7 +186,7 @@ impl Client {
         tokio::select! {
             biased;
             _ = cancel.cancelled() => reply.incomplete = Some("Stopped".into()),
-            result = self.stream(key, model, effort, system, history, &mut on_text, &mut reply) => {
+            result = self.stream(key, model, effort, system, history, tools, &mut on_text, &mut reply) => {
                 reply.incomplete = result.err();
             }
         }
@@ -185,6 +200,7 @@ impl Client {
         effort: Option<&str>,
         system: &str,
         history: &[Message],
+        mut tools: Option<Tools<'_>>,
         on_text: &mut impl FnMut(&str),
         reply: &mut Reply,
     ) -> Result<(), String> {
@@ -205,11 +221,51 @@ impl Client {
                 Provider::Google => request["reasoning_effort"] = json!(effort),
             }
         }
+        if let Some(tools) = &tools {
+            request["tools"] = tools.list.clone();
+        }
+        for _ in 0..ROUNDS {
+            let round = self.round(key, &request, on_text, reply).await?;
+            let Some(tools) = tools.as_mut().filter(|_| !round.calls.is_empty()) else {
+                return if reply.text.is_empty() { Err("The model sent an empty reply".into()) } else { Ok(()) };
+            };
+            let mut results = Vec::new();
+            for call in &round.calls {
+                let function = &call["function"];
+                let name = function["name"].as_str().unwrap_or_default();
+                let result = (tools.run)(name, function["arguments"].as_str().unwrap_or_default());
+                results.push(json!({ "role": "tool", "tool_call_id": call["id"], "content": result }));
+            }
+            // Otherwise some models write the same reply again after the tools, and others only the rest.
+            if let Some(last) = results.last_mut().filter(|_| !round.text.is_empty()) {
+                let result = last["content"].as_str().unwrap_or_default();
+                last["content"] = json!(format!("{result}\n\nNow write your whole reply to the student, who won't see what you wrote before using the tools."));
+            }
+            // The model's reasoning goes back as it came, or some providers refuse to go on.
+            let mut said = json!({ "role": "assistant", "content": round.text, "tool_calls": round.calls });
+            if !round.reasoning.is_empty() {
+                said["reasoning_details"] = Value::Array(round.reasoning);
+            }
+            let messages = request["messages"].as_array_mut().expect("built above");
+            messages.push(said);
+            messages.extend(results);
+        }
+        Err("The model kept using tools without finishing its reply".into())
+    }
+
+    /// One request. Its text replaces what the reply had; the tools it wants to use are returned.
+    async fn round(
+        &self,
+        key: &str,
+        request: &Value,
+        on_text: &mut impl FnMut(&str),
+        reply: &mut Reply,
+    ) -> Result<Round, String> {
         let response = self
             .http
             .post(format!("{}/{}", self.base, self.provider.chat_path()))
             .bearer_auth(key)
-            .json(&request)
+            .json(request)
             .send()
             .await
             .map_err(|e| self.network(e))?;
@@ -223,7 +279,9 @@ impl Client {
         let mut chunks = response.bytes_stream();
         let mut buffer = Vec::new();
         let mut finish: Option<String> = None;
+        let mut used: Option<Usage> = None;
         let mut received = String::new();
+        let mut round = Round::default();
         'read: while let Some(chunk) = chunks.next().await {
             buffer.extend_from_slice(&chunk.map_err(|e| self.network(e))?);
             while let Some(end) = buffer.iter().position(|b| *b == b'\n') {
@@ -239,29 +297,47 @@ impl Client {
                     return Err(self.explain(error["code"].as_u64().unwrap_or(0) as u16, error));
                 }
                 if let Some(usage) = event.get("usage").filter(|u| !u.is_null()) {
-                    reply.usage = read_usage(usage);
+                    used = read_usage(usage).or(used);
                 }
                 let choice = &event["choices"][0];
                 if let Some(text) = choice["delta"]["content"].as_str().filter(|t| !t.is_empty()) {
                     received.push_str(text);
                     let visible = without_thoughts(&received);
-                    if visible.len() > reply.text.len() {
+                    if visible.len() > round.text.len() {
+                        round.text = visible.into();
                         reply.text = visible.into();
                         on_text(&reply.text);
                     }
+                }
+                if let Some(details) = choice["delta"]["reasoning_details"].as_array() {
+                    round.reasoning.extend(details.iter().cloned());
+                }
+                for piece in choice["delta"]["tool_calls"].as_array().into_iter().flatten() {
+                    add_call_piece(&mut round.calls, piece);
                 }
                 if let Some(reason) = choice["finish_reason"].as_str() {
                     finish = Some(reason.into());
                 }
             }
         }
+        if let Some(used) = used {
+            let total = reply.usage.get_or_insert_default();
+            total.prompt_tokens += used.prompt_tokens;
+            total.completion_tokens += used.completion_tokens;
+            total.cost = match (total.cost, used.cost) {
+                (None, None) => None,
+                (a, b) => Some(a.unwrap_or(0.0) + b.unwrap_or(0.0)),
+            };
+        }
+        for call in &mut round.calls {
+            call.as_object_mut().expect("made as objects").remove("index");
+        }
         match finish.as_deref() {
             None => Err("The connection closed before the reply was finished".into()),
             Some("length") => Err("The reply reached the model's length limit".into()),
             Some("content_filter") => Err("The provider's content filter stopped the reply".into()),
             Some("error") => Err("The provider failed while replying".into()),
-            Some(_) if reply.text.is_empty() => Err("The model sent an empty reply".into()),
-            Some(_) => Ok(()),
+            Some(_) => Ok(round),
         }
     }
 
@@ -287,6 +363,40 @@ impl Client {
         } else {
             format!("Network error: {}", e.without_url())
         }
+    }
+}
+
+#[derive(Default)]
+struct Round {
+    text: String,
+    calls: Vec<Value>,
+    reasoning: Vec<Value>,
+}
+
+/// Tool calls arrive in pieces: the first names the tool, the others add to its arguments.
+/// Fields we don't know are kept, since Google needs its own back.
+fn add_call_piece(calls: &mut Vec<Value>, piece: &Value) {
+    let same = |c: &Value| match (piece["index"].as_u64(), piece["id"].as_str().filter(|id| !id.is_empty())) {
+        // Google gives several calls the same index, but each its own id.
+        (index, Some(id)) => c["id"] == id && c["index"].as_u64() == index,
+        (Some(index), None) => c["index"].as_u64() == Some(index),
+        (None, None) => false,
+    };
+    let Some(call) = calls.iter_mut().rev().find(|c| same(c)) else {
+        let mut call = piece.clone();
+        if !call["function"]["arguments"].is_string() {
+            call["function"]["arguments"] = json!("");
+        }
+        call["type"] = json!("function");
+        calls.push(call);
+        return;
+    };
+    if let Some(more) = piece["function"]["arguments"].as_str() {
+        let so_far = call["function"]["arguments"].as_str().unwrap_or_default();
+        call["function"]["arguments"] = json!(format!("{so_far}{more}"));
+    }
+    if let Some(extra) = piece.get("extra_content") {
+        call["extra_content"] = extra.clone();
     }
 }
 

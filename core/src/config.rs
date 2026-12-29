@@ -6,6 +6,9 @@ use std::{fs, io, path::Path};
 
 pub const DEFAULT_TUTOR: &str = include_str!("tutor.md");
 
+/// How to run a lesson, added to the tutor's rules.
+pub const TEACH: &str = include_str!("teach.md");
+
 /// What a new chat starts with: the last model picked.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]

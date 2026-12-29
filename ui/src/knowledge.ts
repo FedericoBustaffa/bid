@@ -3,7 +3,7 @@ import { layout } from "./layout";
 import { drawMath } from "./math";
 
 type Status = "new" | "assumed" | "learning" | "overview" | "shaky" | "solid" | "fading" | "faded";
-interface Moment { time: number; text: string }
+interface Moment { time: number; text: string; session: string | null }
 interface Concept {
   id: string; name: string; requires: string[]; root: boolean; goal: boolean; sources: string; sheet: string | null;
   status: Status; chance: number | null; checked: number | null; history: Moment[];
@@ -44,6 +44,13 @@ export function closeKnowledge() {
   view.hidden = true;
   $("chat").hidden = false;
 }
+
+let study = (_topic: string, _name: string) => {};
+let openSession = (_id: string) => {};
+/** What to do when the student wants a lesson on a topic. */
+export const onStudy = (action: typeof study) => { study = action; };
+/** What to do when the student wants to see where evidence comes from. */
+export const onOpenSession = (action: typeof openSession) => { openSession = action; };
 
 export async function refreshKnowledge() {
   if (!view.hidden) await load();
@@ -183,9 +190,12 @@ function conceptDetail(topic: Topic, concept: Concept): HTMLElement[] {
     out.push(button);
   }
   if (concept.sources) out.push(make("h3", "", "Where"), html("p", concept.sources));
-  const requires = topic.concepts.filter((c) => concept.requires.includes(c.id));
+  // Some may belong to other topics, which this map doesn't show.
+  const requires = topics.flatMap((t) => t.concepts.filter((c) => concept.requires.includes(c.id)).map((c) => ({ t, c })));
   if (requires.length) {
-    out.push(make("h3", "", "Requires"), listOf(requires.map((c) => `${c.name} (${label(c)})`)));
+    const list = listOf(requires.map(({ c }) => `${c.name} (${label(c)})`));
+    requires.forEach(({ t }, i) => { if (t !== topic) list.children[i].append(`, from ${t.name}`); });
+    out.push(make("h3", "", "Requires"), list);
   }
   out.push(make("h3", "", "Evidence"));
   if (!concept.history.length) out.push(make("p", "hint", "Nothing recorded."));
@@ -203,6 +213,9 @@ function topicDetail(topic: Topic): HTMLElement[] {
   const out = [make("h2", "", topic.name)];
   if (topic.goal) out.push(html("p", topic.goal));
   if (topic.last) out.push(make("p", "hint", `Last studied ${date(topic.last)}`));
+  const button = make("button", "primary", "Continue in a lesson");
+  button.onclick = () => study(topic.id, topic.name);
+  out.push(button);
   const open = topic.misconceptions.filter((m) => !m.resolved);
   if (open.length) out.push(make("h3", "", "Open misconceptions"), listOf(open.map((m) => m.text)));
   if (topic.review.length) out.push(make("h3", "", "To review"), listOf(topic.review));
@@ -239,6 +252,11 @@ async function openSheet(topic: string, name: string) {
 const moments = (all: Moment[]) => all.toReversed().map((m) => {
   const node = make("div", "moment");
   node.append(make("time", "", date(m.time)), html("div", m.text));
+  if (m.session) {
+    const button = make("button", "", "Open the lesson");
+    button.onclick = () => openSession(m.session!);
+    node.append(button);
+  }
   return node;
 });
 

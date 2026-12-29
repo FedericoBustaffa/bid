@@ -1,0 +1,57 @@
+//! A short lesson with a real model, to read and judge:
+//! `PROVIDER=openrouter MODEL=... EFFORT=low cargo test -p bid-core --test lesson -- --ignored --nocapture`
+
+use bid_core::{
+    config::{DEFAULT_TUTOR, TEACH},
+    learner,
+    lesson::{self, Lesson},
+    provider::{Client, Provider, Tools},
+    session::{Message, Role},
+};
+use tokio_util::sync::CancellationToken;
+
+const STUDENT: [&str; 6] = [
+    "Teach me binary search, as a deep study for an algorithms exam. I have no material, use your own knowledge. I know arrays and loops well. Skip the probing and propose a plan with at most 4 concepts.",
+    "The plan is fine, go.",
+    "Because the array is sorted: if the middle value is smaller than the target, everything to its left is smaller too, so I can discard that whole half without looking at it.",
+    "Each comparison halves what is left, so after k steps n/2^k elements remain, and it stops when that is 1: k = log2(n).",
+    "It would still work on an unsorted array, just slower.",
+    "Oh right: on [3, 1, 2] looking for 3, the middle is 1, I'd go right and miss it. The order is what makes discarding a half safe.",
+];
+
+#[tokio::test]
+#[ignore = "uses a real key and costs a little"]
+async fn a_real_lesson() {
+    let var = |name: &str| std::env::var(name).unwrap_or_default();
+    let provider = if var("PROVIDER") == "google" { Provider::Google } else { Provider::OpenRouter };
+    let key = provider.key_variables().iter().find_map(|v| std::env::var(v).ok()).expect("a key in the environment");
+    let client = Client::new(provider, provider.base_url()).unwrap();
+    let effort = Some(var("EFFORT")).filter(|e| !e.is_empty());
+    let session = uuid::Uuid::now_v7();
+    let (mut entries, mut topic, mut cost, mut history) = (Vec::new(), String::new(), 0.0, Vec::<Message>::new());
+    for said in STUDENT {
+        println!("\n>>> {said}\n");
+        history.push(Message::new(history.last().map(|m| m.id), Role::User, said.into()));
+        let mut lesson = Lesson::new(session, topic.clone(), entries.clone());
+        let rules = format!(
+            "{DEFAULT_TUTOR}\n\n{TEACH}\n\nToday is {}.\n\n{}\n\n{}",
+            learner::day(learner::now()), learner::summary(&learner::state(&entries, learner::now())), lesson.context()
+        );
+        let mut run = |name: &str, arguments: &str| {
+            let result = lesson.run(name, arguments);
+            println!("[{name} {arguments}\n -> {}]", result.lines().next().unwrap_or_default());
+            result
+        };
+        let list = lesson::tools();
+        let tools = Tools { list: &list, run: &mut run };
+        let reply = client.chat(&key, &var("MODEL"), effort.as_deref(), &rules, &history, Some(tools), &CancellationToken::new(), |_| {}).await;
+        println!("{}", reply.text);
+        assert_eq!(reply.incomplete, None);
+        cost += reply.usage.and_then(|u| u.cost).unwrap_or(0.0);
+        entries.extend_from_slice(lesson.added());
+        topic = lesson.topic.clone();
+        history.push(Message::new(history.last().map(|m| m.id), Role::Assistant, reply.text));
+    }
+    println!("\n=== {}\ncost ${cost:.4}", Lesson::new(session, topic.clone(), entries).context());
+    assert!(!topic.is_empty(), "no plan was saved");
+}

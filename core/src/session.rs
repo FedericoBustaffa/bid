@@ -53,12 +53,24 @@ pub struct Message {
     /// Why the reply is incomplete, if it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub incomplete: Option<String>,
+    /// Set in lessons: the topic's id, empty until there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lesson: Option<String>,
+    /// What this reply added to the learner memory.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub records: Vec<Recorded>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Recorded {
+    pub label: String,
+    pub entries: Vec<Uuid>,
 }
 
 impl Message {
     pub fn new(parent: Option<Uuid>, role: Role, text: String) -> Self {
         let time = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-        Self { id: Uuid::now_v7(), parent, time, role, text, provider: None, model: None, effort: None, usage: None, incomplete: None }
+        Self { id: Uuid::now_v7(), parent, time, role, text, provider: None, model: None, effort: None, usage: None, incomplete: None, lesson: None, records: Vec::new() }
     }
 
     /// Early replies didn't record the provider, but OpenRouter's ids have a slash.
@@ -83,6 +95,7 @@ pub struct Summary {
     pub id: Uuid,
     pub title: String,
     pub updated: u64,
+    pub lesson: bool,
 }
 
 pub struct Store {
@@ -117,7 +130,7 @@ impl Store {
             let Some(id) = entry.file_name().to_str().and_then(|n| Uuid::parse_str(n).ok()) else { continue };
             let messages = latest_branch(self.read_all(&entry.path())?);
             let (Some(first), Some(last)) = (messages.first(), messages.last()) else { continue };
-            out.push(Summary { id, title: title(&first.text), updated: last.time });
+            out.push(Summary { id, title: title(&first.text), updated: last.time, lesson: first.lesson.is_some() });
         }
         out.sort_by_key(|s| std::cmp::Reverse(s.updated));
         Ok(out)

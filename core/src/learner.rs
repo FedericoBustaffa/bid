@@ -71,6 +71,8 @@ pub enum Event {
     Misconception { topic: String, misconception: Uuid, text: String, resolved: bool },
     Review { topic: String, text: String },
     Sheet { topic: String, sheet: String, text: String },
+    /// Takes an entry back, as if it had never been recorded.
+    Retracted { entry: Uuid },
     /// Written by a newer version of the app.
     #[serde(other)]
     Unknown,
@@ -81,8 +83,21 @@ pub struct Entry {
     pub id: Uuid,
     /// Milliseconds since 1970.
     pub time: u64,
+    /// The lesson it comes from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<Uuid>,
     #[serde(flatten)]
     pub event: Event,
+}
+
+impl Entry {
+    pub fn new(event: Event) -> Self {
+        Self { id: Uuid::now_v7(), time: now(), session: None, event }
+    }
+}
+
+pub fn retracted(entries: &[Entry]) -> HashSet<Uuid> {
+    entries.iter().filter_map(|e| if let Event::Retracted { entry } = e.event { Some(entry) } else { None }).collect()
 }
 
 pub struct Events {
@@ -207,6 +222,7 @@ pub enum Status {
 pub struct Moment {
     pub time: u64,
     pub text: String,
+    pub session: Option<Uuid>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -228,6 +244,9 @@ pub struct Concept {
     memory: Option<Memory>,
     #[serde(skip)]
     level: Option<Level>,
+    /// It was judged known at least once.
+    #[serde(skip)]
+    mastered: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -256,7 +275,8 @@ pub fn state(entries: &[Entry], now: u64) -> Vec<Topic> {
     let mut topics: BTreeMap<&str, Topic> = BTreeMap::new();
     let mut place: BTreeMap<&str, (&str, usize)> = BTreeMap::new();
     let mut mistakes: BTreeMap<Uuid, (&str, usize)> = BTreeMap::new();
-    let past = || entries.iter().filter(|e| e.time <= now);
+    let gone = retracted(entries);
+    let past = || entries.iter().filter(|e| e.time <= now && !gone.contains(&e.id));
 
     for entry in past() {
         if let Event::Topic { topic, name, goal } = &entry.event {
@@ -281,6 +301,7 @@ pub fn state(entries: &[Entry], now: u64) -> Vec<Topic> {
             history: Vec::new(),
             memory: None,
             level: None,
+            mastered: false,
         };
         match place.get(concept.as_str()) {
             Some((owner, at)) if *owner == topic.as_str() => t.concepts[*at] = new,
@@ -292,17 +313,18 @@ pub fn state(entries: &[Entry], now: u64) -> Vec<Topic> {
         }
     }
 
-    for Entry { time, event, .. } in past() {
+    for Entry { time, event, session, .. } in past() {
+        let session = *session;
         match event {
             Event::Assessed { concept, level, by, note } => {
                 let Some((topic, at)) = place.get(concept.as_str()) else { continue };
                 let t = topics.get_mut(topic).unwrap();
                 t.last = t.last.max(*time);
                 let c = &mut t.concepts[*at];
-                let first = c.memory.is_none();
+                // Passing a whole study of a concept is worth more than one right answer.
+                let first = *level == Level::Known && !c.mastered;
                 c.remember(
                     match level {
-                        // Passing a whole study of a concept is worth more than one right answer.
                         Level::Known if first => Grade::Easy,
                         Level::Known => Grade::Good,
                         Level::Learning | Level::Overview => Grade::Hard,
@@ -310,6 +332,10 @@ pub fn state(entries: &[Entry], now: u64) -> Vec<Topic> {
                     },
                     *time,
                 );
+                if let Some(memory) = c.memory.as_mut().filter(|_| first) {
+                    memory.stability = memory.stability.max(W[3]);
+                    c.mastered = true;
+                }
                 c.level = Some(*level);
                 let who = match by {
                     Source::Import => "Study record",
@@ -318,7 +344,7 @@ pub fn state(entries: &[Entry], now: u64) -> Vec<Topic> {
                 };
                 let level = format!("{level:?}").to_lowercase();
                 let note = if note.is_empty() { String::new() } else { format!(" ({note})") };
-                c.history.push(Moment { time: *time, text: format!("{who}: {level}{note}") });
+                c.history.push(Moment { time: *time, text: format!("{who}: {level}{note}"), session });
             }
             Event::Answered { concept, question, answer, verdict, hints, note } => {
                 let Some((topic, at)) = place.get(concept.as_str()) else { continue };
@@ -340,12 +366,12 @@ pub fn state(entries: &[Entry], now: u64) -> Vec<Topic> {
                 let verdict = format!("{verdict:?}").to_lowercase();
                 let hints = if *hints == 0 { String::new() } else { format!(", {hints} hints") };
                 let note = if note.is_empty() { String::new() } else { format!("\n\n{note}") };
-                c.history.push(Moment { time: *time, text: format!("**{question}**\n\n{answer}\n\n{verdict}{hints}{note}") });
+                c.history.push(Moment { time: *time, text: format!("**{question}**\n\n{answer}\n\n{verdict}{hints}{note}"), session });
             }
             Event::Question { topic, question, result } => {
                 if let Some(t) = topics.get_mut(topic.as_str()) {
                     t.last = t.last.max(*time);
-                    t.questions.push(Moment { time: *time, text: format!("**{question}**\n\n{result}") });
+                    t.questions.push(Moment { time: *time, text: format!("**{question}**\n\n{result}"), session });
                 }
             }
             Event::Misconception { topic, misconception, text, resolved } => {
@@ -369,7 +395,7 @@ pub fn state(entries: &[Entry], now: u64) -> Vec<Topic> {
                     t.sheets.insert(sheet.clone(), text.clone());
                 }
             }
-            Event::Topic { .. } | Event::Concept { .. } | Event::Unknown => {}
+            Event::Topic { .. } | Event::Concept { .. } | Event::Retracted { .. } | Event::Unknown => {}
         }
     }
 
@@ -480,7 +506,7 @@ mod tests {
     use super::*;
 
     fn at(day: u64, event: Event) -> Entry {
-        Entry { id: Uuid::new_v4(), time: 1_000 * DAY + day * DAY, event }
+        Entry { id: Uuid::new_v4(), time: 1_000 * DAY + day * DAY, session: None, event }
     }
     fn setup() -> Vec<Entry> {
         let concept = |id: &str, requires: &[&str]| Event::Concept {
@@ -534,6 +560,22 @@ mod tests {
         assert!(after(Verdict::Correct, 2).chance > after(Verdict::Wrong, 0).chance);
         assert_eq!(after(Verdict::Wrong, 0).status, Status::Shaky);
         assert_eq!(a_on(22, vec![assessed(0, Level::Known), answered(20, Verdict::Wrong, 0), answered(21, Verdict::Correct, 0)]).status, Status::Solid);
+    }
+
+    #[test]
+    fn a_study_counts_the_same_with_its_answers_recorded() {
+        let status = |day, events| a_on(day, events).status;
+        let lesson = || vec![answered(0, Verdict::Correct, 0), answered(0, Verdict::Correct, 0), assessed(0, Level::Known)];
+        assert_eq!(status(10, lesson()), Status::Solid);
+        assert_eq!(status(45, lesson()), Status::Fading);
+    }
+
+    #[test]
+    fn a_retracted_entry_never_happened() {
+        let wrong = answered(20, Verdict::Wrong, 0);
+        let undo = at(21, Event::Retracted { entry: wrong.id });
+        assert_eq!(a_on(22, vec![assessed(0, Level::Known), wrong.clone(), undo.clone()]).status, Status::Solid);
+        assert_eq!(a_on(20, vec![assessed(0, Level::Known), wrong, undo]).history.len(), 1);
     }
 
     #[test]
