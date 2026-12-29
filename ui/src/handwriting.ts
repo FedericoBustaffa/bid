@@ -4,7 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { drawMath } from "./math";
 
-export interface Usage { prompt_tokens: number; completion_tokens: number; context: number; cost: number | null }
+export interface Usage { prompt_tokens: number; completion_tokens: number; context: number; limit: number; cost: number | null }
 interface Network { name: string; address: string }
 type News = { kind: "connected" } | { kind: "page"; id: string; picture: string } | { kind: "ended"; reason: string };
 
@@ -154,6 +154,7 @@ async function read(chat: Desk, paper: Paper) {
       prompt_tokens: paper.usage.prompt_tokens + usage.prompt_tokens,
       completion_tokens: paper.usage.completion_tokens + usage.completion_tokens,
       context: 0, // reading a page isn't part of the chat's context
+      limit: 0,
       cost: usage.cost === null ? paper.usage.cost : (paper.usage.cost ?? 0) + usage.cost,
     };
   } catch (e) {

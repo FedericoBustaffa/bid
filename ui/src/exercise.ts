@@ -20,7 +20,7 @@ const colors = HighlightStyle.define([
   { tag: tags.comment, color: "var(--muted)" },
 ]);
 const look = EditorView.theme({
-  "&.cm-focused": { outline: "2px solid var(--accent)" },
+  "&.cm-focused": { outline: "none" },
   ".cm-content": { caretColor: "var(--text)" },
   ".cm-cursor": { borderLeftColor: "var(--text)" },
   ".cm-gutters": { background: "var(--side)", color: "var(--muted)", border: "0" },

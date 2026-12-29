@@ -1,0 +1,96 @@
+/** What moves: a reply's words fading in as they arrive, and a message on its way into the chat. */
+
+const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/** How long a word takes to fade in, and the most that the last may wait for its turn. */
+const FADE = 450;
+const QUEUE = 500;
+
+/**
+ * Fades in the words of a reply that is still arriving. It is drawn anew each time more
+ * arrives, so `times` keeps when each word started, and a fade goes on where it was.
+ */
+export function fadeWords(root: HTMLElement, times: number[]) {
+  if (still()) return;
+  const now = performance.now();
+  // A formula fades as one; its insides can't be cut into words.
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, (node) => {
+    if (node instanceof Element) return node.matches(".math") ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+    return node.parentElement?.closest(".math") || !node.textContent?.trim() ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
+  });
+  const pieces: Node[] = [];
+  while (walker.nextNode()) pieces.push(walker.currentNode);
+  const words = pieces.map((piece) => (piece instanceof Element ? [piece] : piece.textContent!.match(/\s*\S+\s*/g)!));
+  // What just arrived takes its turns, quicker when there is much of it.
+  const total = words.reduce((sum, some) => sum + some.length, 0);
+  const step = Math.min(35, QUEUE / Math.max(1, total - times.length));
+  let index = 0;
+  const start = () => {
+    if (index >= times.length) times.push(Math.min(now + QUEUE, Math.max(now, (times.at(-1) ?? 0) + step)));
+    return times[index++];
+  };
+  const fade = (node: HTMLElement, at: number) => {
+    node.classList.add("arriving");
+    node.style.animationDelay = `${at - now}ms`;
+    return node;
+  };
+  pieces.forEach((piece, i) => {
+    if (piece instanceof HTMLElement) {
+      const at = start();
+      if (now - at < FADE) fade(piece, at);
+      return;
+    }
+    const parts = (words[i] as RegExpMatchArray).map((word) => {
+      const at = start();
+      if (now - at >= FADE) return word;
+      const span = document.createElement("span");
+      span.textContent = word;
+      return fade(span, at);
+    });
+    (piece as Text).replaceWith(...parts);
+  });
+}
+
+/** Keeps the end in sight by gliding there. Scrolling by hand stops it. */
+export function follower(scroller: HTMLElement) {
+  let frame = 0;
+  const stop = () => {
+    cancelAnimationFrame(frame);
+    frame = 0;
+  };
+  for (const event of ["wheel", "touchstart", "pointerdown"]) scroller.addEventListener(event, stop, { passive: true });
+  const glide = () => {
+    const left = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+    if (left < 1) return void (frame = 0);
+    scroller.scrollTop += still() ? left : Math.max(1, left * 0.18);
+    frame = requestAnimationFrame(glide);
+  };
+  return {
+    /** Gliding already, so still following even while behind. */
+    get on() {
+      return frame !== 0;
+    },
+    go() {
+      if (!frame) frame = requestAnimationFrame(glide);
+    },
+  };
+}
+
+/** Carries a message from where it was written to its place in the chat. */
+export function fly(message: HTMLElement, from: DOMRect) {
+  if (still()) return;
+  const to = message.getBoundingClientRect();
+  // A copy above everything: the message itself would be cut off outside the messages.
+  const copy = message.cloneNode(true) as HTMLElement;
+  copy.querySelector("footer")?.remove();
+  Object.assign(copy.style, { position: "fixed", left: `${to.left}px`, top: `${to.top}px`, width: `${to.width}px`, maxWidth: "none", margin: "0", zIndex: "5", pointerEvents: "none", font: getComputedStyle(message).font });
+  document.body.append(copy);
+  message.style.visibility = "hidden";
+  const done = () => {
+    copy.remove();
+    message.style.visibility = "";
+  };
+  copy
+    .animate([{ transform: `translate(${from.left - to.left}px, ${from.top - to.top}px)`, opacity: 0.5 }, { transform: "none", opacity: 1 }], { duration: 480, easing: "cubic-bezier(.2, .8, .2, 1)" })
+    .finished.then(done, done);
+}

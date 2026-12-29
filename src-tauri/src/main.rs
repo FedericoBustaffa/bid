@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use bid_core::{
+    antigravity,
     chatgpt::{self, Access, Account},
     coding::{self, Exercise, Report, Workshop},
     companion::{self, Network, News, Pairing},
@@ -301,6 +302,14 @@ async fn api_key(app: &App, provider: Provider) -> Result<Option<String>, String
     if provider == Provider::ChatGPT {
         return plan_token(app).await;
     }
+    if provider == Provider::Antigravity {
+        let setup = antigravity::Setup::load(&app.local).map_err(text)?;
+        if !setup.enabled {
+            return Ok(None);
+        }
+        let program = setup.program().ok_or("The `agy` program was not found. Give its path in Settings.")?;
+        return Ok(Some(program.to_string_lossy().into_owned()));
+    }
     let from_environment = environment_key(provider).map(|(_, key)| key);
     match saved_key(provider).await {
         Ok(saved) => Ok(saved.or(from_environment)),
@@ -308,7 +317,18 @@ async fn api_key(app: &App, provider: Provider) -> Result<Option<String>, String
     }
 }
 
-async fn key_state(provider: Provider) -> KeyState {
+async fn key_state(app: &App, provider: Provider) -> KeyState {
+    // For Antigravity, `saved` says it is on and `account` where its program is.
+    if provider == Provider::Antigravity {
+        let (setup, error) = match antigravity::Setup::load(&app.local) {
+            Ok(setup) => (setup, None),
+            Err(e) => (Default::default(), Some(e.to_string())),
+        };
+        let program = setup.program().map(|p| p.to_string_lossy().into_owned());
+        let error = error.or_else(|| (setup.enabled && program.is_none()).then(|| "The program was not found. Give its path.".into()));
+        let account = program.or_else(|| Some(setup.path.clone()).filter(|p| !p.is_empty()));
+        return KeyState { provider, name: provider.name(), saved: setup.enabled, variable: None, error, account };
+    }
     if provider == Provider::ChatGPT {
         let (account, error) = match saved_account().await {
             Ok(account) => (account, None),
@@ -343,7 +363,20 @@ async fn sign_in(handle: AppHandle, app: State<'_, App>, other: bool) -> Result<
     save_account(&account).await?;
     *held = Some(access);
     drop(held);
-    Ok(key_state(Provider::ChatGPT).await)
+    Ok(key_state(&app, Provider::ChatGPT).await)
+}
+
+/// Turns Antigravity on or off on this device. An empty path looks for the program.
+#[tauri::command]
+async fn set_antigravity(app: State<'_, App>, enabled: bool, path: String) -> Result<KeyState, String> {
+    let mut path = path.trim().to_string();
+    // The path that would be found anyway isn't kept, so that a moved program is found again.
+    let found = antigravity::Setup::default().program();
+    if found.is_some_and(|p| p.to_string_lossy() == path) {
+        path.clear();
+    }
+    antigravity::Setup { enabled, path }.save(&app.local).map_err(text)?;
+    Ok(key_state(&app, Provider::Antigravity).await)
 }
 
 #[tauri::command]
@@ -365,11 +398,12 @@ async fn sign_out(app: State<'_, App>) -> Result<KeyState, String> {
         revoked.map_err(|e| format!("Signed out here, but OpenAI was not told: {e}. You can disconnect the app in ChatGPT's settings."))?;
     }
     drop(held);
-    Ok(key_state(Provider::ChatGPT).await)
+    Ok(key_state(&app, Provider::ChatGPT).await)
 }
 
 fn missing(provider: Provider, otherwise: &str) -> String {
     match provider {
+        Provider::Antigravity => format!("Turn on Antigravity in Settings, {otherwise}."),
         Provider::ChatGPT => format!("Sign in with ChatGPT in Settings, {otherwise}."),
         _ => format!("Add your {} API key in Settings, {otherwise}.", provider.name()),
     }
@@ -379,7 +413,7 @@ fn missing(provider: Provider, otherwise: &str) -> String {
 async fn start(app: State<'_, App>) -> Result<Start, String> {
     let mut keys = Vec::new();
     for provider in Provider::ALL {
-        keys.push(key_state(provider).await);
+        keys.push(key_state(&app, provider).await);
     }
     let choice = app.settings.lock().unwrap().clone();
     // Without git the app still works, it just can't sync.
@@ -524,7 +558,7 @@ async fn set_choice(handle: AppHandle, app: State<'_, App>, choice: Settings) ->
 
 /// Saves the key, or removes it when empty.
 #[tauri::command]
-async fn set_key(provider: Provider, key: String) -> Result<KeyState, String> {
+async fn set_key(app: State<'_, App>, provider: Provider, key: String) -> Result<KeyState, String> {
     let key = key.trim().to_string();
     keyring(provider, move |entry| {
         if key.is_empty() {
@@ -536,7 +570,7 @@ async fn set_key(provider: Provider, key: String) -> Result<KeyState, String> {
         entry.set_password(&key)
     })
     .await?;
-    Ok(key_state(provider).await)
+    Ok(key_state(&app, provider).await)
 }
 
 #[derive(Serialize)]
@@ -1076,8 +1110,14 @@ fn main() {
                 None => (app.path().app_data_dir()?.join("data"), app.path().app_config_dir()?, app.path().app_cache_dir()?.join("pages")),
             };
             let mut clients = HashMap::new();
+            // Folders of replies cut off when the app was closed.
+            let agy = cache.with_file_name("antigravity");
+            let _ = std::fs::remove_dir_all(&agy);
             for provider in Provider::ALL {
-                let base = debug_var("BID_BASE_URL").unwrap_or_else(|| provider.base_url().into());
+                let base = match provider {
+                    Provider::Antigravity => agy.to_string_lossy().into_owned(),
+                    _ => debug_var("BID_BASE_URL").unwrap_or_else(|| provider.base_url().into()),
+                };
                 clients.insert(provider, Client::new(provider, base)?);
             }
             let device = config::device_id(&local)?;
@@ -1101,7 +1141,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            start, sync_now, set_repository, current_choice, sessions, open_session, rename_session, search_sessions, export_session, delete_session, fonts, models, set_choice, set_key, sign_in, cancel_sign_in, sign_out, open_link, stop, send, run_code, visual_tried, save_visual, networks, pair, unpair, read_handwriting, preview,
+            start, sync_now, set_repository, current_choice, sessions, open_session, rename_session, search_sessions, export_session, delete_session, fonts, models, set_choice, set_key, sign_in, cancel_sign_in, sign_out, set_antigravity, open_link, stop, send, run_code, visual_tried, save_visual, networks, pair, unpair, read_handwriting, preview,
             knowledge, sheet, correct, undo, import_learning, lesson_map, folder_state, set_folder, find_files, page_picture
         ])
         .run(tauri::generate_context!())

@@ -21,10 +21,13 @@ pub enum Provider {
     Anthropic,
     /// OpenAI again, paid by a ChatGPT plan: signed in, without a key.
     ChatGPT,
+    /// A Google AI plan, through the person's own `agy` program. Its "key" is the
+    /// program's path, and its base address a folder for it.
+    Antigravity,
 }
 
 impl Provider {
-    pub const ALL: [Provider; 5] = [Provider::OpenRouter, Provider::Google, Provider::OpenAI, Provider::Anthropic, Provider::ChatGPT];
+    pub const ALL: [Provider; 6] = [Provider::OpenRouter, Provider::Google, Provider::OpenAI, Provider::Anthropic, Provider::ChatGPT, Provider::Antigravity];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -33,6 +36,7 @@ impl Provider {
             Provider::OpenAI => "OpenAI",
             Provider::Anthropic => "Anthropic",
             Provider::ChatGPT => "ChatGPT",
+            Provider::Antigravity => "Antigravity",
         }
     }
 
@@ -42,6 +46,7 @@ impl Provider {
             Provider::Google => "https://generativelanguage.googleapis.com/v1beta",
             Provider::OpenAI | Provider::ChatGPT => "https://api.openai.com/v1",
             Provider::Anthropic => "https://api.anthropic.com/v1",
+            Provider::Antigravity => "",
         }
     }
 
@@ -52,7 +57,7 @@ impl Provider {
             Provider::Google => &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
             Provider::OpenAI => &["OPENAI_API_KEY"],
             Provider::Anthropic => &["ANTHROPIC_API_KEY"],
-            Provider::ChatGPT => &[],
+            Provider::ChatGPT | Provider::Antigravity => &[],
         }
     }
 
@@ -62,6 +67,7 @@ impl Provider {
             Provider::Google => "openai/chat/completions",
             Provider::OpenAI | Provider::ChatGPT => "responses",
             Provider::Anthropic => "messages",
+            Provider::Antigravity => "",
         }
     }
 }
@@ -150,6 +156,7 @@ impl Client {
     pub async fn models(&self, key: Option<&str>) -> Result<Vec<Model>, String> {
         match self.provider {
             Provider::OpenRouter => self.openrouter_models().await,
+            Provider::Antigravity => crate::antigravity::models(key.unwrap_or_default()).await,
             Provider::Google => self.google_models(key.unwrap_or_default()).await,
             Provider::OpenAI => Ok(openai::models(&self.list("models", key.unwrap_or_default()).await?)),
             Provider::ChatGPT => Ok(openai::plan_models(&self.list("models", key.unwrap_or_default()).await?)),
@@ -250,7 +257,13 @@ impl Client {
         tokio::select! {
             biased;
             _ = cancel.cancelled() => reply.incomplete = Some("Stopped".into()),
-            result = self.stream(key, model, effort, system, history, tools, &mut on_text, &mut reply) => {
+            result = async {
+                if self.provider == Provider::Antigravity {
+                    crate::antigravity::chat(key, self.base.as_ref(), model, effort, system, history, tools, &mut on_text, &mut reply).await
+                } else {
+                    self.stream(key, model, effort, system, history, tools, &mut on_text, &mut reply).await
+                }
+            } => {
                 reply.incomplete = result.err();
             }
         }

@@ -39,6 +39,9 @@ pub struct Usage {
     /// every request of a reply that used tools, so they can't tell.
     #[serde(default)]
     pub context: u64,
+    /// How large that context may be, where each reply says so.
+    #[serde(default)]
+    pub limit: u64,
     /// In US dollars, from the provider or worked out from its prices.
     #[serde(default)]
     pub cost: Option<f64>,

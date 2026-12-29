@@ -3,9 +3,11 @@ import { listen } from "@tauri-apps/api/event";
 import { closeKnowledge, onOpenSession, onStudy, openKnowledge, refreshKnowledge } from "./knowledge";
 import { exercisePanel, type Exercise } from "./exercise";
 import { drawPairing, drawPapers, forgetChat, keptChat, notReady, startHandwriting, type Paper, type Usage } from "./handwriting";
+import { startDropdowns } from "./dropdown";
 import { listFonts, startLook } from "./look";
 import { command, nameKeys } from "./keys";
 import { MapView, type Topic } from "./map";
+import { fadeWords, fly, follower } from "./motion";
 import { drawMath } from "./math";
 import { closeVisual, showVisual, tryOut, visualShown, type Visual } from "./visual";
 
@@ -18,7 +20,7 @@ interface Recorded { html: string; entries: string[]; undone: boolean }
 interface Plan { topic: Topic; current: string | null; proposed: boolean }
 interface Hit extends Summary { message: string | null; around: string }
 interface Shown { id: string; source: string; editable: boolean; role: "user" | "assistant"; html: string; provider: Provider | null; model: string | null; effort: string | null; usage: Usage | null; incomplete: string | null; lesson: string | null; note: string | null; files: string[]; exam: Progress | null; exercise: Exercise | null; visuals: Visual[]; records: Recorded[]; plan: Plan | null; pages: PageRef[] }
-type Provider = "openrouter" | "google" | "openai" | "anthropic" | "chatgpt";
+type Provider = "openrouter" | "google" | "openai" | "anthropic" | "chatgpt" | "antigravity";
 interface Choice { provider: Provider; model: string; effort?: string | null }
 interface Model { provider: Provider; id: string; name: string; price: [number, number] | null; efforts: string[]; default_effort: string | null; tools: boolean; vision: boolean; context: number | null }
 interface KeyState { provider: Provider; name: string; saved: boolean; variable: string | null; error: string | null; account: string | null }
@@ -36,7 +38,7 @@ const modelsDialog = $<HTMLDialogElement>("models");
 const settingsDialog = $<HTMLDialogElement>("settings");
 
 /** What a chat shows: its messages, the reply arriving now, and its last error. */
-interface Chat { id: string | null; messages: Shown[]; live: string | null; error: string | null; choice: Choice; /** In lessons, the topic's id or "". */ lesson: string | null; /** In reviews, the note's path. */ note: string | null; /** Course files linked to the session. */ files: string[]; exam: boolean; /** Handwritten pages not sent yet. */ papers: Paper[]; /** The message being edited, and its new text. */ edit: { id: string; text: string } | null }
+interface Chat { id: string | null; messages: Shown[]; live: string | null; error: string | null; choice: Choice; /** In lessons, the topic's id or "". */ lesson: string | null; /** In reviews, the note's path. */ note: string | null; /** Course files linked to the session. */ files: string[]; exam: boolean; /** Handwritten pages not sent yet. */ papers: Paper[]; /** When each word of the arriving reply started to show. */ times?: number[]; /** The message being edited, and its new text. */ edit: { id: string; text: string } | null }
 
 /** What new chats start with: the last model picked. */
 let preferred: Choice = { provider: "openrouter", model: "" };
@@ -44,7 +46,7 @@ const blank = (lesson: string | null = null, note: string | null = null, exam = 
 let chat = blank();
 /** Chats with a reply on its way, which go on while another one is open. */
 const busy = new Map<string, Chat>();
-const providerNames: Record<Provider, string> = { openrouter: "OpenRouter", google: "Google", openai: "OpenAI", anthropic: "Anthropic", chatgpt: "ChatGPT" };
+const providerNames: Record<Provider, string> = { openrouter: "OpenRouter", google: "Google", openai: "OpenAI", anthropic: "Anthropic", chatgpt: "ChatGPT", antigravity: "Antigravity" };
 const models = new Map<Provider, Model[]>();
 /** The list open in the picker. */
 let tab: Provider = "openrouter";
@@ -238,9 +240,11 @@ function copyable(code: HTMLElement) {
 function drawLive() {
   const node = document.getElementById("live");
   if (!node || chat.live === null) return;
-  const follow = nearBottom();
-  node.replaceChildren(chat.live ? body(chat.live) : element("p", "waiting", "Thinking…"));
-  if (follow) toBottom();
+  const follow = following.on || nearBottom();
+  const reply = chat.live ? body(chat.live) : element("p", "waiting", "Thinking…");
+  if (chat.live) fadeWords(reply, (chat.times ??= []));
+  node.replaceChildren(reply);
+  if (follow) following.go();
 }
 
 function drawState() {
@@ -363,6 +367,7 @@ function retryButton(text: string) {
 
 const nearBottom = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
 const toBottom = () => { scroller.scrollTop = scroller.scrollHeight; };
+const following = follower(scroller);
 
 function drawSessions(sessions: Summary[]) {
   for (const [kind, id] of [["lesson", "lessons"], ["exam", "exams"], ["review", "reviews"], ["chat", "chats"]]) {
@@ -544,7 +549,10 @@ async function send(message: string | null, code: string | null = null, papers: 
     return fail(`${currentModel()!.name} can't use the tools that lessons, exams and reviews need. Choose another model.`);
   }
   target.live = "";
+  target.times = [];
   target.error = null;
+  // Where the message leaves from, measured before the box empties.
+  const from = edit ? null : input.getBoundingClientRect();
   const typed = message;
   if (message !== null) {
     if (!edit) setInput("");
@@ -568,7 +576,12 @@ async function send(message: string | null, code: string | null = null, papers: 
       target.id = update.session;
       target.messages = update.messages;
       busy.set(update.session, target);
-      if (chat === target) { draw(); toBottom(); }
+      if (chat === target) {
+        draw();
+        toBottom();
+        const sent = [...list.querySelectorAll<HTMLElement>("article.user")].at(-1);
+        if (from && sent && message !== null) fly(sent, from);
+      }
       refreshSessions().catch(fail);
     } else {
       target.live = update.html;
@@ -611,7 +624,7 @@ function total(papers: Paper[]): Usage | null {
   const all = papers.map((p) => p.usage).filter((u) => u !== null);
   if (!all.length) return null;
   const sum = (of: (u: Usage) => number) => all.reduce((s, u) => s + of(u), 0);
-  return { prompt_tokens: sum((u) => u.prompt_tokens), completion_tokens: sum((u) => u.completion_tokens), context: 0, cost: all.every((u) => u.cost === null) ? null : sum((u) => u.cost ?? 0) };
+  return { prompt_tokens: sum((u) => u.prompt_tokens), completion_tokens: sum((u) => u.completion_tokens), context: 0, limit: 0, cost: all.every((u) => u.cost === null) ? null : sum((u) => u.cost ?? 0) };
 }
 
 function fail(e: unknown) {
@@ -653,10 +666,13 @@ function drawChoice() {
   // Another model may not have the level picked before.
   if (chat.choice.effort && !known.efforts.includes(chat.choice.effort)) chat.choice = { ...chat.choice, effort: null };
   const standard = known.default_effort ? `default (${effortName(known.default_effort)})` : "default";
-  select.replaceChildren(
-    new Option(`Thinking: ${standard}`, ""),
-    ...known.efforts.map((e) => new Option(`Thinking: ${effortName(e)}`, e)),
-  );
+  // The closed list says what the levels are for; the open one needs only their names.
+  const level = (name: string, value: string) => {
+    const option = new Option(`Thinking: ${name}`, value);
+    option.dataset.short = name;
+    return option;
+  };
+  select.replaceChildren(level(standard, ""), ...known.efforts.map((e) => level(effortName(e), e)));
   select.value = chat.choice.effort ?? "";
 }
 
@@ -669,26 +685,33 @@ function drawUsage() {
   $("tokens").textContent = `${count(sum((u) => u.prompt_tokens))} in · ${count(sum((u) => u.completion_tokens))} out`;
 
   // Replies saved before this was recorded don't say.
-  const context = chat.messages.findLast((m) => m.role === "assistant" && m.usage)?.usage?.context || 0;
-  const limit = currentModel()?.context || 0;
+  const last = chat.messages.findLast((m) => m.role === "assistant" && m.usage);
+  const context = last?.usage?.context || 0;
+  // Some say how large it is with each reply, rather than in their list of models.
+  const limit = currentModel()?.context || (last?.model === chat.choice.model ? last?.usage?.limit : 0) || 0;
   const share = limit ? context / limit : 0;
   const full = share && share < 0.01 ? "<1%" : `${Math.round(share * 100)}%`;
   $("context").textContent = !chat.messages.length ? (limit ? `0 / ${count(limit)}` : "—")
     : !context ? "—" : limit ? `${count(context)} / ${count(limit)} (${full})` : count(context);
-  const meter = $<HTMLMeterElement>("context-meter");
-  meter.hidden = !limit;
-  meter.value = share;
+  const ring = $("context-ring");
+  ring.hidden = !limit;
+  ring.style.setProperty("--share", `${Math.min(share, 1) * 100}%`);
+  ring.toggleAttribute("data-full", share > 0.8);
 
-  // Some providers report no prices: say so rather than show too little as the total.
-  // What a ChatGPT plan paid for has no price of its own.
-  const paid = chat.messages.filter((m) => m.usage && !(m.provider === "chatgpt" && m.usage.cost === null)).map((m) => m.usage!);
-  const planned = used.length > paid.length || (!used.length && chat.choice.provider === "chatgpt");
+  // What a plan paid for has no price of its own.
+  const paid = chat.messages.filter((m) => m.usage && !(planName(m.provider) && m.usage.cost === null)).map((m) => m.usage!);
+  const covered = chat.messages.find((m) => m.usage && planName(m.provider) && m.usage.cost === null)?.provider;
+  const plan = planName(covered ?? (used.length ? null : chat.choice.provider));
   const priced = paid.filter((u) => u.cost !== null);
+  // Some providers report no prices: say so rather than show too little as the total.
   const cost = priced.reduce((s, u) => s + u.cost!, 0);
   const money = `$${cost.toFixed(cost && cost < 0.01 ? 4 : 2)}`;
   const rest = priced.length === paid.length ? money : priced.length ? `${money} + unpriced` : "not reported";
-  $("cost").textContent = !planned ? rest : paid.length ? `${rest} + ChatGPT plan` : "ChatGPT plan";
+  $("cost").textContent = !plan ? rest : paid.length ? `${rest} + ${plan}` : plan;
 }
+
+const planName = (provider: Provider | null) =>
+  provider === "chatgpt" ? "ChatGPT plan" : provider === "antigravity" ? "Antigravity plan" : "";
 
 const effortName = (effort: string) => ({ none: "off", xhigh: "very high" })[effort] ?? effort;
 
@@ -739,7 +762,9 @@ async function showTab(provider: Provider) {
     button.onclick = () => showTab(p);
     return button;
   }));
-  $("model-note").textContent = provider === "chatgpt"
+  $("model-note").textContent = provider === "antigravity"
+    ? "These count against your Antigravity quota. Google may use these chats to improve its products: see Antigravity's terms."
+    : provider === "chatgpt"
     ? "These count against your ChatGPT plan's usage limits."
     : provider === "google"
     ? "Google does not report prices."
@@ -761,20 +786,24 @@ function drawKeys(keys: KeyState[]) {
 
 function keyForm(state: KeyState): HTMLElement {
   if (state.provider === "chatgpt") return planForm(state);
+  if (state.provider === "antigravity") return antigravityForm(state);
   const form = element("form", "key") as HTMLFormElement;
   const label = element("label", "", `${state.name} API key`) as HTMLLabelElement;
   const field = document.createElement("input");
-  field.type = "password";
+  field.type = state.saved ? "text" : "password";
+  field.value = state.saved ? "*".repeat(32) : "";
+  field.readOnly = state.saved;
   field.autocomplete = "off";
   field.id = label.htmlFor = `key-${state.provider}`;
   const save = element("button", "primary", "Save") as HTMLButtonElement;
   const remove = element("button", "", "Remove") as HTMLButtonElement;
   remove.type = "button";
   remove.hidden = !state.saved;
+  save.hidden = state.saved;
   const row = element("div", "field");
   row.append(field, remove, save);
   const note = element("p", "hint", state.error ?? (
-    state.saved ? "A key is saved."
+    state.saved ? "A key is saved. To change it, remove it first."
     : state.variable ? `Using ${state.variable} from your environment.`
     : "No key yet."));
   const store = async (key: string) => {
@@ -788,7 +817,7 @@ function keyForm(state: KeyState): HTMLElement {
   remove.onclick = () => store("");
   form.onsubmit = (event) => {
     event.preventDefault();
-    if (field.value.trim()) store(field.value.trim());
+    if (!state.saved && field.value.trim()) store(field.value.trim());
   };
   form.append(label, row, note);
   return form;
@@ -839,6 +868,45 @@ function planForm(state: KeyState, problem = ""): HTMLElement {
   }
   box.append(element("strong", "", "ChatGPT plan"), row, note);
   return box;
+}
+
+/** A switch and the program's path: the sign-in is the program's own business. */
+function antigravityForm(state: KeyState): HTMLElement {
+  const form = element("form", "key") as HTMLFormElement;
+  const toggle = document.createElement("input");
+  toggle.type = "checkbox";
+  toggle.setAttribute("role", "switch");
+  toggle.checked = state.saved;
+  const label = element("label", "switch") as HTMLLabelElement;
+  label.append(toggle, "Antigravity (your Google AI plan)");
+  const path = document.createElement("input");
+  path.value = state.account ?? "";
+  path.placeholder = "Path of the agy program";
+  path.spellcheck = false;
+  path.setAttribute("aria-label", "Path of the agy program");
+  const save = element("button", "primary", "Save");
+  const row = element("div", "field");
+  row.append(path, save);
+  const note = element("p", "hint", state.error
+    ?? (state.saved ? "On. It uses the sign-in of the agy program." : "Uses the agy program on this computer. Run it once in a terminal to sign in."));
+  const store = async () => {
+    try {
+      const next = await invoke<KeyState>("set_antigravity", { enabled: toggle.checked, path: path.value });
+      models.delete("antigravity");
+      form.replaceWith(antigravityForm(next));
+      if (next.saved && !next.error) loadModels("antigravity").catch(fail);
+      else drawChoice();
+    } catch (e) {
+      note.textContent = String(e);
+    }
+  };
+  toggle.onchange = store;
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    store();
+  };
+  form.append(label, row, note);
+  return form;
 }
 
 let lastSync = 0;
@@ -1086,7 +1154,7 @@ function showSettingsTab(shown: HTMLElement) {
 }
 showSettingsTab(settingsTabs[0]);
 for (const [i, tab] of settingsTabs.entries()) {
-  tab.onclick = () => { showSettingsTab(tab); tab.focus(); };
+  tab.onclick = () => showSettingsTab(tab);
   tab.onkeydown = (event) => {
     const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
     if (!step) return;
@@ -1099,13 +1167,17 @@ for (const [i, tab] of settingsTabs.entries()) {
 
 function openSettings() {
   settingsDialog.showModal();
-  settingsTabs.find((tab) => tab.tabIndex === 0)?.focus();
+  settingsDialog.focus();
   listFonts().catch(fail);
   for (const place of Object.keys(places) as Place[]) {
     invoke<FolderState>("folder_state", { place }).then((s) => folderState(place, s), (e) => { $(`${place}-state`).textContent = String(e); });
   }
 }
 $("settings-open").onclick = openSettings;
+// Tab moves nothing anywhere. The code editor handles it first, to indent.
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Tab") event.preventDefault();
+});
 document.addEventListener("keydown", (event) => {
   if (event.key !== "," || !command(event)) return;
   event.preventDefault();
@@ -1151,6 +1223,7 @@ document.addEventListener("click", (event) => {
 });
 
 nameKeys();
+startDropdowns();
 startLook(() => setInput(input.value));
 try {
   await startHandwriting<Chat>({

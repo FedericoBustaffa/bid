@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="oled">
   <head>
     <meta charset="utf-8" />
     <title>Break It Down</title>
@@ -33,10 +33,7 @@
     <main id="chat">
       <header>
         <button class="nav-toggle" title="Show or hide the sidebar (Ctrl+B)" aria-label="Sidebar">☰</button>
-        <button id="model" title="Choose a model"></button>
-        <select id="effort" title="How much the model thinks before replying" aria-label="Thinking level" hidden></select>
         <span id="progress"></span>
-        <span id="plan" hidden>Using ChatGPT plan · <a href="https://chatgpt.com/settings/usage">Manage usage</a></span>
         <button id="lesson-map-open" title="Show the map of this lesson (Ctrl+M)" aria-expanded="false" hidden>Map</button>
       </header>
       <div id="stage">
@@ -66,9 +63,12 @@
         <textarea id="input" rows="1" placeholder="Ask something" aria-label="Message"></textarea>
         <button id="send">Send</button>
       </form>
-      <footer id="usage" aria-label="Usage of this chat">
+      <footer id="usage" aria-label="Model and usage of this chat">
+        <button id="model" title="Choose a model"></button>
+        <select id="effort" title="How much the model thinks before replying" aria-label="Thinking level" hidden></select>
+        <span id="plan" hidden>Using ChatGPT plan · <a href="https://chatgpt.com/settings/usage">Manage usage</a></span>
         <span title="Tokens sent to and received from the model in this chat">Tokens <output id="tokens"></output></span>
-        <span title="How much of the model's context the chat fills">Context <meter id="context-meter" min="0" max="1" high="0.8" optimum="0"></meter> <output id="context"></output></span>
+        <span title="How much of the model's context the chat fills">Context <span id="context-ring" aria-hidden="true"></span> <output id="context"></output></span>
         <span title="Cost of this chat">Cost <output id="cost"></output></span>
       </footer>
     </main>
@@ -148,7 +148,7 @@
       <div class="row"><button type="button" id="manage-delete" class="remove danger">Delete…</button><button type="button" id="manage-export" title="Save as Markdown in the downloads folder">Export</button><button type="button" id="manage-close">Close</button></div>
     </dialog>
 
-    <dialog id="settings" aria-label="Settings">
+    <dialog id="settings" aria-label="Settings" tabindex="-1">
       <div id="settings-tabs" role="tablist" aria-label="Settings" aria-orientation="vertical">
         <button type="button" id="tab-appearance" role="tab" aria-controls="settings-appearance">Appearance</button>
         <button type="button" id="tab-providers" role="tab" aria-controls="settings-providers">Providers</button>
@@ -160,12 +160,18 @@
           <section id="settings-appearance" role="tabpanel" aria-labelledby="tab-appearance">
             <h2>Appearance</h2>
             <div class="look">
-              <label for="look-font">Text font</label><select id="look-font"></select>
+              <label for="look-theme">Theme</label>
+              <select id="look-theme"><option value="oled">OLED dark</option><option value="light">Light</option><option value="system">Follow the system</option></select>
+              <label for="look-ui-font">Interface font</label><select id="look-ui-font"></select>
+              <label for="look-ui-size">Interface size</label>
+              <span class="field"><input id="look-ui-size" type="range" min="12" max="20" step="1" /><input id="look-ui-size-number" type="number" min="12" max="20" step="1" aria-label="Interface size in pixels" />px</span>
+              <label for="look-chat-font">Chat font</label><select id="look-chat-font"></select>
+              <label for="look-chat-size">Chat size</label>
+              <span class="field"><input id="look-chat-size" type="range" min="12" max="28" step="1" /><input id="look-chat-size-number" type="number" min="12" max="28" step="1" aria-label="Chat size in pixels" />px</span>
               <label for="look-mono">Code font</label><select id="look-mono"></select>
-              <label for="look-size">Size</label>
-              <span class="field"><input id="look-size" type="range" min="12" max="26" step="1" /><output id="look-size-label"></output><button type="button" id="look-reset">Reset</button></span>
             </div>
-            <p class="hint">Only for this device. Ctrl + and Ctrl − change the size, Ctrl 0 resets it.</p>
+            <p class="hint">Only for this device. Ctrl + and Ctrl − change the chat's size, Ctrl 0 resets it.</p>
+            <button type="button" id="look-reset">Reset</button>
           </section>
           <section id="settings-providers" role="tabpanel" aria-labelledby="tab-providers">
             <h2>Providers</h2>

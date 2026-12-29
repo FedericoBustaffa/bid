@@ -176,6 +176,8 @@ bid-data/
     can't show the camera, the phone's camera app is used, which may keep a copy.
   - Next: a small Android app for the tablet that knows the computer's certificate, because
     the browser warns about it.
+- **Antigravity** (built): a Google AI plan through the person's own `agy`, over the Agent Client
+  Protocol, with the tutor's tools served to it by MCP. Anything else it asks to do is refused.
 - **ChatGPT plan** (built): OpenAI's sign-in for open-source and local apps, as a provider of its
   own next to the API key. Requests go to the Responses API with the plan's token.
 - **Providers:** API keys of OpenRouter, Google, OpenAI and Anthropic (built). OpenAI is used

@@ -1,41 +1,61 @@
-/** Fonts and size, kept on this device: others may have other fonts and another screen. */
+/** Theme, fonts and sizes, kept on this device: others may have other fonts and another screen. */
 
 import { invoke } from "@tauri-apps/api/core";
 import { command } from "./keys";
 
-interface Look { font: string; mono: string; size: number }
+type Theme = "oled" | "light" | "system";
+/** The interface and the chat have a font and a size each, so reading larger doesn't zoom the app. */
+interface Look { theme: Theme; uiFont: string; uiSize: number; chatFont: string; chatSize: number; mono: string }
 const KEY = "look";
-const standard: Look = { font: "", mono: "", size: 16 };
-const [LEAST, MOST] = [12, 26];
+const standard: Look = { theme: "oled", uiFont: "", uiSize: 14, chatFont: "", chatSize: 16, mono: "" };
+const sizes = { uiSize: [12, 20], chatSize: [12, 28] } as const;
 /** Used for code until another is chosen, and if it is installed. */
 const CODE = "JetBrainsMono Nerd Font";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
+const within = (which: keyof typeof sizes, size: number) => Math.min(sizes[which][1], Math.max(sizes[which][0], Math.round(size) || standard[which]));
+
 function read(): Look {
   try {
-    const saved = { ...standard, ...JSON.parse(localStorage.getItem(KEY) ?? "{}") };
-    return { font: String(saved.font), mono: String(saved.mono), size: within(Number(saved.size) || standard.size) };
+    const saved = JSON.parse(localStorage.getItem(KEY) ?? "{}");
+    // Before, one font and one size were for everything.
+    const all = { ...standard, ...(saved.font !== undefined && { uiFont: saved.font, chatFont: saved.font }), ...(saved.size && { chatSize: saved.size }), ...saved };
+    return {
+      theme: ["oled", "light", "system"].includes(all.theme) ? all.theme : standard.theme,
+      uiFont: String(all.uiFont),
+      uiSize: within("uiSize", Number(all.uiSize)),
+      chatFont: String(all.chatFont),
+      chatSize: within("chatSize", Number(all.chatSize)),
+      mono: String(all.mono),
+    };
   } catch {
     return { ...standard };
   }
 }
 
-const within = (size: number) => Math.min(MOST, Math.max(LEAST, Math.round(size)));
 const look = read();
 const quoted = (name: string, otherwise: string) => (name ? JSON.stringify(name) : otherwise);
-export const size = () => look.size;
-export const textFont = () => quoted(look.font, "system-ui");
+export const size = () => look.chatSize;
+export const textFont = () => quoted(look.chatFont, "system-ui");
+export const dark = () => look.theme === "oled" || (look.theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
 
 let redraw = () => {};
 
 function apply() {
-  const { style } = document.documentElement;
-  style.setProperty("--font", textFont());
-  style.setProperty("--mono", quoted(look.mono, `"${CODE}", ui-monospace`));
-  style.fontSize = `${look.size}px`;
-  $<HTMLInputElement>("look-size").value = String(look.size);
-  $("look-size-label").textContent = `${look.size} px`;
+  const root = document.documentElement;
+  root.dataset.theme = look.theme;
+  // Everything measured in rem follows the interface's size; the chat has its own.
+  root.style.fontSize = `${look.uiSize}px`;
+  root.style.setProperty("--ui-font", quoted(look.uiFont, "system-ui"));
+  root.style.setProperty("--chat-font", textFont());
+  root.style.setProperty("--chat-size", `${look.chatSize}px`);
+  root.style.setProperty("--mono", quoted(look.mono, `"${CODE}", ui-monospace`));
+  for (const [id, value] of [["look-ui-size", look.uiSize], ["look-chat-size", look.chatSize]] as const) {
+    $<HTMLInputElement>(id).value = String(value);
+    $<HTMLInputElement>(`${id}-number`).value = String(value);
+  }
+  $<HTMLSelectElement>("look-theme").value = look.theme;
   redraw();
 }
 
@@ -53,34 +73,49 @@ function fill(id: string, names: string[], chosen: string, standard = "System de
   select.value = chosen;
 }
 
+function fillAll(text: string[], code: string[]) {
+  fill("look-ui-font", text, look.uiFont);
+  fill("look-chat-font", text, look.chatFont);
+  fill("look-mono", code.filter((name) => name !== CODE), look.mono, !text.length || text.includes(CODE) ? CODE : undefined);
+}
+
 let listed = false;
 /** Called when Settings opens, since finding the fonts takes a moment. */
 export async function listFonts() {
   if (listed) return;
   const { text, code } = await invoke<{ text: string[]; code: string[] }>("fonts");
   listed = true;
-  fill("look-font", text, look.font);
-  fill("look-mono", code.filter((name) => name !== CODE), look.mono, text.includes(CODE) ? CODE : undefined);
+  fillAll(text, code);
 }
 
 /** `changed` is called whenever the text may take another room. */
 export function startLook(changed: () => void) {
   redraw = changed;
-  fill("look-font", [], look.font);
-  fill("look-mono", [], look.mono, CODE);
+  fillAll([], []);
   apply();
-  $("look-font").onchange = () => change({ font: $<HTMLSelectElement>("look-font").value });
-  $("look-mono").onchange = () => change({ mono: $<HTMLSelectElement>("look-mono").value });
-  $("look-size").oninput = () => change({ size: within(Number($<HTMLInputElement>("look-size").value)) });
+  const value = (id: string) => $<HTMLInputElement | HTMLSelectElement>(id).value;
+  $("look-theme").onchange = () => change({ theme: value("look-theme") as Theme });
+  $("look-ui-font").onchange = () => change({ uiFont: value("look-ui-font") });
+  $("look-chat-font").onchange = () => change({ chatFont: value("look-chat-font") });
+  $("look-mono").onchange = () => change({ mono: value("look-mono") });
+  // The interface's size moves the slider itself, so it applies on release: applying it
+  // while dragging would make the whole window flicker.
+  $("look-ui-size").oninput = () => ($<HTMLInputElement>("look-ui-size-number").value = value("look-ui-size"));
+  $("look-ui-size").onchange = () => change({ uiSize: within("uiSize", Number(value("look-ui-size"))) });
+  $("look-chat-size").oninput = () => change({ chatSize: within("chatSize", Number(value("look-chat-size"))) });
+  // Written by hand.
+  $("look-ui-size-number").onchange = () => change({ uiSize: within("uiSize", Number(value("look-ui-size-number"))) });
+  $("look-chat-size-number").onchange = () => change({ chatSize: within("chatSize", Number(value("look-chat-size-number"))) });
   $("look-reset").onclick = () => {
     change(standard);
-    $<HTMLSelectElement>("look-font").value = $<HTMLSelectElement>("look-mono").value = "";
+    for (const id of ["look-ui-font", "look-chat-font", "look-mono"]) $<HTMLSelectElement>(id).value = "";
   };
+  // The keys change the chat's text alone.
   addEventListener("keydown", (event) => {
     if (!command(event)) return;
-    const to = { "+": look.size + 1, "=": look.size + 1, "-": look.size - 1, "0": standard.size }[event.key];
+    const to = { "+": look.chatSize + 1, "=": look.chatSize + 1, "-": look.chatSize - 1, "0": standard.chatSize }[event.key];
     if (to === undefined) return;
     event.preventDefault();
-    change({ size: within(to) });
+    change({ chatSize: within("chatSize", to) });
   });
 }
