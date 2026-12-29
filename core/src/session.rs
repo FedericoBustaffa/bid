@@ -56,6 +56,9 @@ pub struct Message {
     /// Set in lessons: the topic's id, empty until there is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lesson: Option<String>,
+    /// Set in note reviews: the note's path in the vault.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     /// What this reply added to the learner memory.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub records: Vec<Recorded>,
@@ -76,7 +79,7 @@ pub struct Recorded {
 impl Message {
     pub fn new(parent: Option<Uuid>, role: Role, text: String) -> Self {
         let time = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-        Self { id: Uuid::now_v7(), parent, time, role, text, provider: None, model: None, effort: None, usage: None, incomplete: None, lesson: None, records: Vec::new(), concept: None, pages: Vec::new() }
+        Self { id: Uuid::now_v7(), parent, time, role, text, provider: None, model: None, effort: None, usage: None, incomplete: None, lesson: None, note: None, records: Vec::new(), concept: None, pages: Vec::new() }
     }
 
     /// Early replies didn't record the provider, but OpenRouter's ids have a slash.
@@ -96,12 +99,20 @@ enum Record {
     Unknown,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Chat,
+    Lesson,
+    Review,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Summary {
     pub id: Uuid,
     pub title: String,
     pub updated: u64,
-    pub lesson: bool,
+    pub kind: Kind,
 }
 
 pub struct Store {
@@ -136,7 +147,12 @@ impl Store {
             let Some(id) = entry.file_name().to_str().and_then(|n| Uuid::parse_str(n).ok()) else { continue };
             let messages = latest_branch(self.read_all(&entry.path())?);
             let (Some(first), Some(last)) = (messages.first(), messages.last()) else { continue };
-            out.push(Summary { id, title: title(&first.text), updated: last.time, lesson: first.lesson.is_some() });
+            let (kind, name) = match &first.note {
+                Some(note) => (Kind::Review, crate::notes::name(note).to_string()),
+                None if first.lesson.is_some() => (Kind::Lesson, title(&first.text)),
+                None => (Kind::Chat, title(&first.text)),
+            };
+            out.push(Summary { id, title: name, updated: last.time, kind });
         }
         out.sort_by_key(|s| std::cmp::Reverse(s.updated));
         Ok(out)

@@ -4,11 +4,13 @@ import { closeKnowledge, onOpenSession, onStudy, openKnowledge, refreshKnowledge
 import { MapView, type Topic } from "./map";
 import { drawMath } from "./math";
 
-interface Summary { id: string; title: string; updated: number; lesson: boolean }
+interface Summary { id: string; title: string; updated: number; kind: "chat" | "lesson" | "review" }
+interface Note { path: string; name: string }
+type Place = "course" | "vault"
 interface PageRef { file: string; page: number }
-interface CourseState { folder: string; files: number; error: string | null }
+interface FolderState { folder: string; files: number; error: string | null }
 interface Recorded { html: string; entries: string[]; undone: boolean }
-interface Shown { role: "user" | "assistant"; html: string; provider: Provider | null; model: string | null; effort: string | null; cost: number | null; tokens: number | null; incomplete: string | null; lesson: string | null; records: Recorded[]; pages: PageRef[] }
+interface Shown { role: "user" | "assistant"; html: string; provider: Provider | null; model: string | null; effort: string | null; cost: number | null; tokens: number | null; incomplete: string | null; lesson: string | null; note: string | null; records: Recorded[]; pages: PageRef[] }
 type Provider = "openrouter" | "google";
 interface Choice { provider: Provider; model: string; effort?: string | null }
 interface Model { provider: Provider; id: string; name: string; price: [number, number] | null; efforts: string[]; default_effort: string | null; tools: boolean; vision: boolean }
@@ -27,11 +29,11 @@ const modelsDialog = $<HTMLDialogElement>("models");
 const settingsDialog = $<HTMLDialogElement>("settings");
 
 /** What a chat shows: its messages, the reply arriving now, and its last error. */
-interface Chat { id: string | null; messages: Shown[]; live: string | null; error: string | null; choice: Choice; /** In lessons, the topic's id or "". */ lesson: string | null }
+interface Chat { id: string | null; messages: Shown[]; live: string | null; error: string | null; choice: Choice; /** In lessons, the topic's id or "". */ lesson: string | null; /** In reviews, the note's path. */ note: string | null }
 
 /** What new chats start with: the last model picked. */
 let preferred: Choice = { provider: "openrouter", model: "" };
-const blank = (lesson: string | null = null): Chat => ({ id: null, messages: [], live: null, error: null, choice: preferred, lesson });
+const blank = (lesson: string | null = null, note: string | null = null): Chat => ({ id: null, messages: [], live: null, error: null, choice: preferred, lesson, note });
 let chat = blank();
 /** Chats with a reply on its way, which go on while another one is open. */
 const busy = new Map<string, Chat>();
@@ -73,7 +75,10 @@ function draw() {
   if (chat.lesson !== null && !chat.messages.length) {
     list.append(element("p", "welcome", "Say what you want to learn and why, and paste any course material you want to follow. What you show you know is recorded, and you can undo it."));
   }
-  input.placeholder = chat.lesson === null ? "Ask something" : "Answer or ask something";
+  if (chat.note !== null && !chat.messages.length) {
+    list.append(element("p", "welcome", `The tutor will read ${noteName(chat.note)} and point out errors, gaps and unclear passages, with hints rather than corrections. It reads the note again at each message, so you can edit it in Obsidian and ask again.`));
+  }
+  input.placeholder = chat.lesson === null && chat.note === null ? "Ask something" : "Answer or ask something";
   if (chat.live !== null) {
     const node = element("article", "assistant");
     node.id = "live";
@@ -204,11 +209,12 @@ const nearBottom = () => scroller.scrollHeight - scroller.scrollTop - scroller.c
 const toBottom = () => { scroller.scrollTop = scroller.scrollHeight; };
 
 function drawSessions(sessions: Summary[]) {
-  const [lessons, chats] = [sessions.filter((s) => s.lesson), sessions.filter((s) => !s.lesson)];
-  $("lessons-title").hidden = !lessons.length;
-  $("chats-title").hidden = !lessons.length || !chats.length;
-  $("lessons").replaceChildren(...lessons.map(sessionItem));
-  $("chats").replaceChildren(...chats.map(sessionItem));
+  for (const [kind, id] of [["lesson", "lessons"], ["review", "reviews"], ["chat", "chats"]]) {
+    const some = sessions.filter((s) => s.kind === kind);
+    // A title over a single list would say nothing, if it's the chats.
+    $(`${id}-title`).hidden = !some.length || (kind === "chat" && some.length === sessions.length);
+    $(id).replaceChildren(...some.map(sessionItem));
+  }
   drawState();
 }
 
@@ -238,6 +244,7 @@ async function open(id: string) {
       opened.messages = await invoke<Shown[]>("open_session", { session: id });
       opened.choice = lastUsed(opened.messages) ?? opened.choice;
       opened.lesson = opened.messages.at(-1)?.lesson ?? null;
+      opened.note = opened.messages.at(-1)?.note ?? null;
     } catch (e) {
       opened.error = String(e);
     }
@@ -251,8 +258,8 @@ async function open(id: string) {
 async function send(message: string | null) {
   const target = chat;
   if (target.live !== null) return;
-  if (target.lesson !== null && currentModel()?.tools === false) {
-    return fail(`${currentModel()!.name} can't record what you learn. Choose another model for this lesson.`);
+  if (needsTools(target) && currentModel()?.tools === false) {
+    return fail(`${currentModel()!.name} can't use the tools that lessons and reviews need. Choose another model.`);
   }
   target.live = "";
   target.error = null;
@@ -277,7 +284,7 @@ async function send(message: string | null) {
   };
   let outcome: Outcome | null = null;
   try {
-    outcome = await invoke<Outcome>("send", { session: target.id, message, choice: target.choice, lesson: target.lesson, vision: currentModel()?.vision ?? false, updates });
+    outcome = await invoke<Outcome>("send", { session: target.id, message, choice: target.choice, lesson: target.lesson, note: target.note, vision: currentModel()?.vision ?? false, updates });
   } catch (e) {
     target.error = String(e);
   }
@@ -311,6 +318,9 @@ function setInput(text: string) {
 
 const isChosen = (m: Model) => m.id === chat.choice.model && m.provider === chat.choice.provider;
 
+/** To read course files, and in lessons to record what was learned. */
+const needsTools = (c: Chat) => c.lesson !== null || c.note !== null;
+const noteName = (path: string) => path.split("/").at(-1)!.replace(/\.md$/, "");
 const currentModel = () => models.get(chat.choice.provider)?.find(isChosen);
 
 /** A chat goes on with whatever wrote its last reply. */
@@ -356,7 +366,7 @@ async function choose(choice: Choice) {
 
 function drawModels() {
   const words = $<HTMLInputElement>("model-search").value.toLowerCase().split(/\s+/);
-  const list = (models.get(tab) ?? []).filter((m) => m.tools || chat.lesson === null);
+  const list = (models.get(tab) ?? []).filter((m) => m.tools || !needsTools(chat));
   const found = list.filter((m) => words.every((w) => `${m.name} ${m.id}`.toLowerCase().includes(w)));
   const items = found.map((m) => {
     const item = document.createElement("li");
@@ -502,15 +512,50 @@ $("repo-form").onsubmit = (event) => {
 window.addEventListener("focus", () => { if (Date.now() - lastSync > 60_000) syncNow(); });
 
 $("knowledge-open").onclick = () => openKnowledge();
-function begin(lesson: string | null, text = "") {
+function begin(lesson: string | null, text = "", note: string | null = null) {
   closeKnowledge();
   $("lesson-map").hidden = true;
-  chat = blank(lesson);
+  chat = blank(lesson, note);
   draw();
   if (text) setInput(text);
   input.focus();
 }
 $("new").onclick = () => begin(null);
+
+let notes: Note[] = [];
+function drawNotes() {
+  const words = $<HTMLInputElement>("note-search").value.toLowerCase().split(/\s+/);
+  const found = notes.filter((n) => words.every((w) => n.path.toLowerCase().includes(w))).slice(0, 200);
+  const items = found.map((n) => {
+    const item = document.createElement("li");
+    const button = element("button", "", n.name);
+    button.append(element("small", "", n.path.split("/").slice(0, -1).join("/")));
+    button.onclick = () => {
+      $<HTMLDialogElement>("notes").close();
+      begin(null, "Review this note.", n.path);
+    };
+    item.append(button);
+    return item;
+  });
+  $("note-list").replaceChildren(...(items.length ? items : [element("li", "hint", "No note found")]));
+}
+$("note-search").oninput = drawNotes;
+$("new-review").onclick = async () => {
+  $<HTMLInputElement>("note-search").value = "";
+  $("note-list").replaceChildren(element("li", "hint", "Loading…"));
+  $<HTMLDialogElement>("notes").showModal();
+  try {
+    const found = await invoke<Note[] | null>("list_notes");
+    if (found) {
+      notes = found;
+      drawNotes();
+    } else {
+      $("note-list").replaceChildren(element("li", "hint", "Choose your notes folder in Settings first."));
+    }
+  } catch (e) {
+    $("note-list").replaceChildren(element("li", "hint", String(e)));
+  }
+};
 $("new-lesson").onclick = () => begin("");
 onStudy((topic, name) => begin(topic, `Let's continue with ${name}.`));
 onOpenSession(open);
@@ -535,21 +580,27 @@ $("model").onclick = () => {
   showTab(chat.choice.provider);
 };
 $("model-search").oninput = drawModels;
-function courseState({ folder, files, error }: CourseState) {
-  $<HTMLInputElement>("course").value = folder;
-  $("course-state").textContent = error ?? (folder ? `${files} ${files === 1 ? "PDF" : "PDFs"} found.` : "No folder chosen.");
+const places: Record<Place, string> = { course: "PDF", vault: "note" };
+function folderState(place: Place, { folder, files, error }: FolderState) {
+  $<HTMLInputElement>(place).value = folder;
+  const what = places[place] + (files === 1 ? "" : "s");
+  $(`${place}-state`).textContent = error ?? (folder ? `${files} ${what} found.` : "No folder chosen.");
 }
-$("course-form").onsubmit = async (event) => {
-  event.preventDefault();
-  try {
-    courseState(await invoke<CourseState>("set_course_folder", { folder: $<HTMLInputElement>("course").value }));
-  } catch (e) {
-    $("course-state").textContent = String(e);
-  }
-};
+for (const place of Object.keys(places) as Place[]) {
+  $(`${place}-form`).onsubmit = async (event) => {
+    event.preventDefault();
+    try {
+      folderState(place, await invoke<FolderState>("set_folder", { place, folder: $<HTMLInputElement>(place).value }));
+    } catch (e) {
+      $(`${place}-state`).textContent = String(e);
+    }
+  };
+}
 $("settings-open").onclick = () => {
   settingsDialog.showModal();
-  invoke<CourseState>("course_state").then(courseState, (e) => { $("course-state").textContent = String(e); });
+  for (const place of Object.keys(places) as Place[]) {
+    invoke<FolderState>("folder_state", { place }).then((s) => folderState(place, s), (e) => { $(`${place}-state`).textContent = String(e); });
+  }
 };
 $("settings-close").onclick = () => settingsDialog.close();
 $("lesson-map-open").onclick = () => drawLessonMap($("lesson-map").hidden === true).catch(fail);
@@ -563,7 +614,7 @@ document.addEventListener("keydown", (event) => {
   }
 });
 $("page-close").onclick = () => $<HTMLDialogElement>("page").close();
-for (const dialog of [modelsDialog, settingsDialog, $<HTMLDialogElement>("page")]) {
+for (const dialog of [modelsDialog, settingsDialog, $<HTMLDialogElement>("page"), $<HTMLDialogElement>("notes")]) {
   dialog.onclick = (event) => { if (event.target === dialog) dialog.close(); };
 }
 document.addEventListener("click", (event) => {

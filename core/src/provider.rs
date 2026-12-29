@@ -2,7 +2,7 @@
 
 use crate::session::{Message, Role, Usage};
 use futures_util::StreamExt;
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
@@ -75,6 +75,19 @@ pub struct ToolResult {
     pub text: String,
     /// Pictures to show the model, as data addresses.
     pub images: Vec<String>,
+}
+
+/// Describes a tool to the model.
+pub fn tool(name: &str, about: &str, properties: Value, required: &[&str]) -> Value {
+    json!({ "type": "function", "function": {
+        "name": name,
+        "description": about,
+        "parameters": { "type": "object", "properties": properties, "required": required },
+    }})
+}
+
+pub fn read_arguments<T: DeserializeOwned>(arguments: &str) -> Result<T, String> {
+    serde_json::from_str(arguments).map_err(|e| format!("the arguments don't fit ({e})"))
 }
 
 impl From<String> for ToolResult {

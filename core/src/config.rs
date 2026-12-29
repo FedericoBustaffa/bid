@@ -12,6 +12,9 @@ pub const DEFAULT_TUTOR: &str = include_str!("tutor.md");
 /// How to run a lesson, added to the tutor's rules.
 pub const TEACH: &str = include_str!("teach.md");
 
+/// How to review a note, added to the tutor's rules.
+pub const REVIEW: &str = include_str!("review.md");
+
 /// What a new chat starts with: the last model picked.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -66,21 +69,40 @@ pub fn device_id(local: &Path) -> io::Result<String> {
     Ok(device.id.to_string())
 }
 
-/// Where this device keeps the course files: a path, so it is never synced.
-#[derive(Default, Serialize, Deserialize)]
-struct Course {
+/// A folder of the student's. Where it is depends on the device, so it is never synced.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Place {
+    /// Course files, in PDF.
+    Course,
+    /// The notes, in Markdown.
+    Vault,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Chosen {
     folder: PathBuf,
 }
 
-/// The folder chosen in the app, else `COURSE_DIR`.
-pub fn course_folder(local: &Path) -> io::Result<Option<PathBuf>> {
-    let chosen = read_json::<Course>(&local.join("course.json"))?.map(|c| c.folder);
-    Ok(chosen.or_else(|| std::env::var_os("COURSE_DIR").map(PathBuf::from)).filter(|f| !f.as_os_str().is_empty()))
-}
+impl Place {
+    fn file(self, local: &Path) -> PathBuf {
+        local.join(match self {
+            Place::Course => "course.json",
+            Place::Vault => "vault.json",
+        })
+    }
 
-/// An empty path means no folder, even with `COURSE_DIR` set.
-pub fn set_course_folder(local: &Path, folder: PathBuf) -> io::Result<()> {
-    write_json(&local.join("course.json"), &Course { folder })
+    /// The folder chosen in the app. For the course files, else `COURSE_DIR`.
+    pub fn folder(self, local: &Path) -> io::Result<Option<PathBuf>> {
+        let chosen = read_json::<Chosen>(&self.file(local))?.map(|c| c.folder);
+        let standard = || std::env::var_os("COURSE_DIR").filter(|_| self == Place::Course).map(PathBuf::from);
+        Ok(chosen.or_else(standard).filter(|f| !f.as_os_str().is_empty()))
+    }
+
+    /// An empty path means no folder, even with `COURSE_DIR` set.
+    pub fn choose(self, local: &Path, folder: PathBuf) -> io::Result<()> {
+        write_json(&self.file(local), &Chosen { folder })
+    }
 }
 
 fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {

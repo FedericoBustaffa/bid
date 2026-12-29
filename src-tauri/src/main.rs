@@ -1,11 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use bid_core::{
-    config::{self, Settings},
+    config::{self, Place, Settings},
     import,
     learner::{self, Entry, Event, Events, Level, Source, Topic},
     lesson::{self, Lesson},
-    material::{Material, PageRef},
+    material::{Material, PageRef, Reading},
+    notes::{self, Note, Vault},
     provider::{Client, Model, Provider, Tools},
     render::{is_safe_url, render, Mode},
     session::{Message, Recorded, Role, Store, Summary},
@@ -80,6 +81,7 @@ struct Shown {
     tokens: Option<u64>,
     incomplete: Option<String>,
     lesson: Option<String>,
+    note: Option<String>,
     records: Vec<ShownRecord>,
     pages: Vec<PageRef>,
 }
@@ -127,6 +129,7 @@ fn show(app: &App, messages: &[Message]) -> Result<Vec<Shown>, String> {
             tokens: m.usage.as_ref().filter(|u| u.cost.is_none()).map(|u| u.prompt_tokens + u.completion_tokens),
             incomplete: m.incomplete.clone(),
             lesson: m.lesson.clone(),
+            note: m.note.clone(),
             records: m.records.iter().map(record).collect(),
             pages: m.pages.clone(),
         })
@@ -349,36 +352,51 @@ fn present(topic: &mut Topic) {
 }
 
 #[derive(Serialize)]
-struct CourseState {
+struct FolderState {
     folder: String,
-    /// How many PDFs are in it.
+    /// How many PDFs or notes are in it.
     files: usize,
     error: Option<String>,
 }
 
 /// None when no folder is chosen.
 fn material(app: &App) -> Result<Option<Material>, String> {
-    let Some(folder) = config::course_folder(&app.local).map_err(text)? else { return Ok(None) };
+    let Some(folder) = Place::Course.folder(&app.local).map_err(text)? else { return Ok(None) };
     Material::open(&folder, app.cache.clone()).map(Some).map_err(|e| format!("{}: {e}", folder.display()))
 }
 
-#[tauri::command]
-async fn course_state(app: State<'_, App>) -> Result<CourseState, String> {
-    let folder = config::course_folder(&app.local).map_err(text)?.unwrap_or_default().display().to_string();
-    Ok(match material(&app).and_then(|m| m.map_or(Ok(Vec::new()), |m| m.files(""))) {
-        Ok(files) => CourseState { folder, files: files.len(), error: None },
-        Err(e) => CourseState { folder, files: 0, error: Some(e) },
-    })
+fn vault(app: &App) -> Result<Option<Vault>, String> {
+    let Some(folder) = Place::Vault.folder(&app.local).map_err(text)? else { return Ok(None) };
+    Vault::open(&folder).map(Some).map_err(|e| format!("{}: {e}", folder.display()))
 }
 
 #[tauri::command]
-async fn set_course_folder(handle: AppHandle, app: State<'_, App>, folder: String) -> Result<CourseState, String> {
+async fn folder_state(app: State<'_, App>, place: Place) -> Result<FolderState, String> {
+    let folder = place.folder(&app.local).map_err(text)?.unwrap_or_default().display().to_string();
+    let count = match place {
+        Place::Course => material(&app).and_then(|m| m.map_or(Ok(0), |m| Ok(m.files("")?.len()))),
+        Place::Vault => vault(&app).and_then(|v| v.map_or(Ok(0), |v| Ok(v.list()?.len()))),
+    };
+    Ok(match count {
+        Ok(files) => FolderState { folder, files, error: None },
+        Err(e) => FolderState { folder, files: 0, error: Some(e) },
+    })
+}
+
+/// The notes to choose from, or None when no vault is chosen.
+#[tauri::command]
+async fn list_notes(app: State<'_, App>) -> Result<Option<Vec<Note>>, String> {
+    vault(&app)?.map(|v| v.list()).transpose()
+}
+
+#[tauri::command]
+async fn set_folder(handle: AppHandle, app: State<'_, App>, place: Place, folder: String) -> Result<FolderState, String> {
     let folder = expand(&handle, &folder)?;
     if !folder.as_os_str().is_empty() && !folder.is_dir() {
         return Err(format!("{} is not a folder", folder.display()));
     }
-    config::set_course_folder(&app.local, folder).map_err(text)?;
-    course_state(app).await
+    place.choose(&app.local, folder).map_err(text)?;
+    folder_state(app, place).await
 }
 
 /// A page as a picture, to check what the tutor cites.
@@ -460,6 +478,7 @@ fn stop(app: State<'_, App>, session: Uuid) {
 
 /// Sends a message, or asks again for the last reply when there is no text.
 /// `lesson` makes a new session a lesson, on the topic with that id if not empty.
+/// `note` makes it a review of that note, which is only read.
 /// `vision` is whether the model can look at pictures.
 #[tauri::command]
 async fn send(
@@ -469,6 +488,7 @@ async fn send(
     message: Option<String>,
     choice: Settings,
     lesson: Option<String>,
+    note: Option<String>,
     vision: bool,
     updates: Channel<Update>,
 ) -> Result<Outcome, String> {
@@ -485,7 +505,7 @@ async fn send(
         }
         running.insert(session, cancel.clone());
     }
-    let result = reply(&app, &key, choice, session, new, message, lesson, vision, &cancel, &updates).await;
+    let result = reply(&app, &key, choice, session, new, message, lesson, note, vision, &cancel, &updates).await;
     app.running.lock().unwrap().remove(&session);
     sync_now(handle);
     result
@@ -499,6 +519,7 @@ async fn reply(
     new: bool,
     message: Option<String>,
     lesson: Option<String>,
+    note: Option<String>,
     vision: bool,
     cancel: &CancellationToken,
     updates: &Channel<Update>,
@@ -506,11 +527,18 @@ async fn reply(
     let mut rules = config::tutor_rules(&app.data).map_err(text)?;
     let mut entries = app.events.load().map_err(text)?;
     let mut history = if new { Vec::new() } else { app.store.load(session).map_err(text)? };
+    let note = history.last().map_or(note, |m| m.note.clone());
+    // Read before anything is saved, so that a problem with it doesn't leave a message unanswered.
+    let note_text = match &note {
+        Some(path) => Some(vault(app)?.ok_or("Choose your notes folder in Settings to go on with this review.")?.read(path)?),
+        None => None,
+    };
     let mut replaced: Vec<Uuid> = Vec::new();
     match message {
         Some(typed) => {
             let mut message = Message::new(history.last().map(|m| m.id), Role::User, typed);
             message.lesson = history.last().map_or(lesson, |m| m.lesson.clone());
+            message.note = note.clone();
             app.store.append(session, &message).map_err(text)?;
             history.push(message);
         }
@@ -527,26 +555,40 @@ async fn reply(
 
     let now = learner::now();
     let known = learner::summary(&learner::state(&entries, now));
-    let mut lesson = topic.map(|topic| Lesson::new(session, topic, entries));
+    let mut lesson = topic.map(|topic| Lesson::new(session, topic, named(&history), entries));
     if lesson.is_some() {
         rules = format!("{rules}\n\n{}", config::TEACH);
+    } else if note.is_some() {
+        rules = format!("{rules}\n\n{}", config::REVIEW);
     }
     rules = format!("{rules}\n\nToday is {}.\n\n{known}", learner::day(now));
-    let mut has_material = false;
-    if let Some(lesson) = &mut lesson {
-        lesson.resume(named(&history), history.iter().flat_map(|m| m.pages.clone()).collect());
-        // A folder that has moved shouldn't stop the lesson; Settings shows what is wrong.
-        let material = material(app).unwrap_or(None);
-        has_material = material.is_some();
-        lesson.use_material(material);
-        rules = format!("{rules}\n\n{}\n\n{}", lesson.context(), lesson.material_context());
+    let mut tools = Vec::new();
+    let mut reading = Reading::default();
+    if lesson.is_some() || note.is_some() {
+        // A folder that has moved shouldn't stop the session; Settings shows what is wrong.
+        let read_before = history.iter().flat_map(|m| m.pages.clone()).collect();
+        reading = Reading::new(material(app).unwrap_or(None), read_before);
+        tools = reading.tools(vision);
+        rules = format!("{rules}\n\n{}", reading.context());
+    }
+    if let Some(lesson) = &lesson {
+        tools.extend(lesson::tools());
+        rules = format!("{rules}\n\n{}", lesson.context());
+    }
+    if let (Some(path), Some(text)) = (&note, &note_text) {
+        rules = format!("{rules}\n\n{}", notes::context(path, text));
     }
     let _ = updates.send(Update::Started { session, messages: show(app, &history)? });
 
     let mut drawn: Option<Instant> = None;
-    let list = lesson::tools(has_material, vision);
-    let mut run = lesson.as_mut().map(|lesson| |name: &str, arguments: &str| lesson.run(name, arguments));
-    let tools = run.as_mut().map(|run| Tools { list: &list, run });
+    let has_tools = !tools.is_empty();
+    let list = tools.into();
+    let mut run = |name: &str, arguments: &str| match (reading.run(name, arguments), &mut lesson) {
+        (Some(result), _) => result,
+        (None, Some(lesson)) => lesson.run(name, arguments),
+        (None, None) => format!("There is no tool called {name}").into(),
+    };
+    let tools = has_tools.then_some(Tools { list: &list, run: &mut run });
     let reply = app.clients[&provider]
         .chat(key, &model, effort.as_deref(), &rules, &history, tools, cancel, |so_far| {
             if drawn.map_or(true, |at| at.elapsed() >= REDRAW) {
@@ -569,8 +611,9 @@ async fn reply(
         message.lesson = Some(lesson.topic.clone());
         message.records = lesson.records.clone();
         message.concept = lesson.concept.clone();
-        message.pages = lesson.pages.clone();
     }
+    message.note = note;
+    message.pages = reading.pages.clone();
     app.store.append(session, &message).map_err(|e| format!("The reply could not be saved: {e}"))?;
     take_back(app, replaced)?;
     if let Some(lesson) = &lesson {
@@ -609,7 +652,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             start, sync_now, set_repository, current_choice, sessions, open_session, models, set_choice, set_key, open_link, stop, send,
-            knowledge, sheet, correct, undo, import_learning, lesson_map, course_state, set_course_folder, page_picture
+            knowledge, sheet, correct, undo, import_learning, lesson_map, folder_state, set_folder, list_notes, page_picture
         ])
         .run(tauri::generate_context!())
         .expect("the window could not be opened");
