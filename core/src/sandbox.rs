@@ -64,10 +64,11 @@ mod system {
         Ok((command, Place))
     }
 
+    /// Never as root, which the limit on processes doesn't hold.
     #[cfg(windows)]
     fn wsl() -> Command {
         let mut command = Command::new("wsl.exe");
-        command.args(["--cd", "/", "--exec"]);
+        command.args(["--user", "nobody", "--cd", "/", "--exec"]);
         crate::quiet(&mut command);
         command
     }
