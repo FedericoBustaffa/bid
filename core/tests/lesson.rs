@@ -5,6 +5,7 @@ use bid_core::{
     config::{DEFAULT_TUTOR, TEACH},
     learner,
     lesson::{self, Lesson},
+    material::Material,
     provider::{Client, Provider, Tools},
     session::{Message, Role},
 };
@@ -29,20 +30,27 @@ async fn a_real_lesson() {
     let effort = Some(var("EFFORT")).filter(|e| !e.is_empty());
     let session = uuid::Uuid::now_v7();
     let (mut entries, mut topic, mut cost, mut history) = (Vec::new(), String::new(), 0.0, Vec::<Message>::new());
-    for said in STUDENT {
+    let (mut concept, mut pages) = (None, Vec::new());
+    let own = var("SAY");
+    let script: Vec<&str> = if own.is_empty() { STUDENT.to_vec() } else { own.split('|').collect() };
+    for said in script {
         println!("\n>>> {said}\n");
         history.push(Message::new(history.last().map(|m| m.id), Role::User, said.into()));
         let mut lesson = Lesson::new(session, topic.clone(), entries.clone());
+        let course = std::env::var("COURSE_DIR").ok();
+        let folder = std::env::temp_dir().join("bid-lesson-test");
+        lesson.use_material(course.as_ref().map(|c| Material::open(c.as_ref(), folder).unwrap()));
+        lesson.resume(concept.take(), pages.clone());
         let rules = format!(
-            "{DEFAULT_TUTOR}\n\n{TEACH}\n\nToday is {}.\n\n{}\n\n{}",
-            learner::day(learner::now()), learner::summary(&learner::state(&entries, learner::now())), lesson.context()
+            "{DEFAULT_TUTOR}\n\n{TEACH}\n\nToday is {}.\n\n{}\n\n{}\n\n{}",
+            learner::day(learner::now()), learner::summary(&learner::state(&entries, learner::now())), lesson.context(), lesson.material_context()
         );
         let mut run = |name: &str, arguments: &str| {
             let result = lesson.run(name, arguments);
-            println!("[{name} {arguments}\n -> {}]", result.lines().next().unwrap_or_default());
+            println!("[{name} {arguments}\n -> {}]", result.text.lines().next().unwrap_or_default());
             result
         };
-        let list = lesson::tools();
+        let list = lesson::tools(course.is_some(), true);
         let tools = Tools { list: &list, run: &mut run };
         let reply = client.chat(&key, &var("MODEL"), effort.as_deref(), &rules, &history, Some(tools), &CancellationToken::new(), |_| {}).await;
         println!("{}", reply.text);
@@ -50,6 +58,8 @@ async fn a_real_lesson() {
         cost += reply.usage.and_then(|u| u.cost).unwrap_or(0.0);
         entries.extend_from_slice(lesson.added());
         topic = lesson.topic.clone();
+        concept = lesson.concept.clone();
+        pages.extend(lesson.pages.clone());
         history.push(Message::new(history.last().map(|m| m.id), Role::Assistant, reply.text));
     }
     println!("\n=== {}\ncost ${cost:.4}", Lesson::new(session, topic.clone(), entries).context());

@@ -5,6 +5,7 @@ use bid_core::{
     import,
     learner::{self, Entry, Event, Events, Level, Source, Topic},
     lesson::{self, Lesson},
+    material::{Material, PageRef},
     provider::{Client, Model, Provider, Tools},
     render::{is_safe_url, render, Mode},
     session::{Message, Recorded, Role, Store, Summary},
@@ -28,6 +29,9 @@ const REDRAW: Duration = Duration::from_millis(50);
 
 struct App {
     data: PathBuf,
+    /// For what belongs to this device alone.
+    local: PathBuf,
+    cache: PathBuf,
     store: Store,
     events: Events,
     clients: HashMap<Provider, Client>,
@@ -77,6 +81,7 @@ struct Shown {
     incomplete: Option<String>,
     lesson: Option<String>,
     records: Vec<ShownRecord>,
+    pages: Vec<PageRef>,
 }
 
 /// Something the reply added to the learner memory.
@@ -123,6 +128,7 @@ fn show(app: &App, messages: &[Message]) -> Result<Vec<Shown>, String> {
             incomplete: m.incomplete.clone(),
             lesson: m.lesson.clone(),
             records: m.records.iter().map(record).collect(),
+            pages: m.pages.clone(),
         })
         .collect())
 }
@@ -298,21 +304,98 @@ struct Knowledge {
 async fn knowledge(app: State<'_, App>, at: u64) -> Result<Knowledge, String> {
     let entries = app.events.load().map_err(text)?;
     let mut topics = learner::state(&entries, at);
+    topics.iter_mut().for_each(present);
+    Ok(Knowledge { topics, first: entries.first().map(|e| e.time) })
+}
+
+#[derive(Serialize)]
+struct LessonMap {
+    topic: Topic,
+    /// The id of the concept being taught.
+    current: Option<String>,
+}
+
+/// The map of a lesson's topic, once it has one.
+#[tauri::command]
+async fn lesson_map(app: State<'_, App>, session: Uuid) -> Result<Option<LessonMap>, String> {
+    let messages = app.store.load(session).map_err(text)?;
+    let Some(last) = messages.last() else { return Ok(None) };
+    let topics = learner::state(&app.events.load().map_err(text)?, learner::now());
+    let Some(mut topic) = topics.into_iter().find(|t| Some(&t.id) == last.lesson.as_ref()) else { return Ok(None) };
+    let current = lesson::current(&topic, named(&messages).as_deref()).map(|c| c.id.clone());
+    present(&mut topic);
+    Ok(Some(LessonMap { topic, current }))
+}
+
+/// The concept the tutor's last reply was on.
+fn named(messages: &[Message]) -> Option<String> {
+    messages.iter().rev().find(|m| m.role == Role::Assistant)?.concept.clone()
+}
+
+/// Turns a topic's text into HTML.
+fn present(topic: &mut Topic) {
     let html = |s: &mut String| *s = render(s, Mode::Complete);
     let short = |s: &mut String| *s = inline(s);
-    for topic in &mut topics {
-        topic.sheets.clear();
-        short(&mut topic.goal);
-        topic.review.iter_mut().for_each(short);
-        topic.misconceptions.iter_mut().for_each(|m| short(&mut m.text));
-        topic.questions.iter_mut().for_each(|q| html(&mut q.text));
-        for concept in &mut topic.concepts {
-            short(&mut concept.name);
-            short(&mut concept.sources);
-            concept.history.iter_mut().for_each(|h| html(&mut h.text));
-        }
+    topic.sheets.clear();
+    short(&mut topic.goal);
+    topic.review.iter_mut().for_each(short);
+    topic.misconceptions.iter_mut().for_each(|m| short(&mut m.text));
+    topic.questions.iter_mut().for_each(|q| html(&mut q.text));
+    for concept in &mut topic.concepts {
+        short(&mut concept.name);
+        short(&mut concept.sources);
+        concept.history.iter_mut().for_each(|h| html(&mut h.text));
     }
-    Ok(Knowledge { topics, first: entries.first().map(|e| e.time) })
+}
+
+#[derive(Serialize)]
+struct CourseState {
+    folder: String,
+    /// How many PDFs are in it.
+    files: usize,
+    error: Option<String>,
+}
+
+/// None when no folder is chosen.
+fn material(app: &App) -> Result<Option<Material>, String> {
+    let Some(folder) = config::course_folder(&app.local).map_err(text)? else { return Ok(None) };
+    Material::open(&folder, app.cache.clone()).map(Some).map_err(|e| format!("{}: {e}", folder.display()))
+}
+
+#[tauri::command]
+async fn course_state(app: State<'_, App>) -> Result<CourseState, String> {
+    let folder = config::course_folder(&app.local).map_err(text)?.unwrap_or_default().display().to_string();
+    Ok(match material(&app).and_then(|m| m.map_or(Ok(Vec::new()), |m| m.files(""))) {
+        Ok(files) => CourseState { folder, files: files.len(), error: None },
+        Err(e) => CourseState { folder, files: 0, error: Some(e) },
+    })
+}
+
+#[tauri::command]
+async fn set_course_folder(handle: AppHandle, app: State<'_, App>, folder: String) -> Result<CourseState, String> {
+    let folder = expand(&handle, &folder)?;
+    if !folder.as_os_str().is_empty() && !folder.is_dir() {
+        return Err(format!("{} is not a folder", folder.display()));
+    }
+    config::set_course_folder(&app.local, folder).map_err(text)?;
+    course_state(app).await
+}
+
+/// A page as a picture, to check what the tutor cites.
+#[tauri::command]
+async fn page_picture(app: State<'_, App>, page: PageRef) -> Result<String, String> {
+    let material = material(&app)?.ok_or("Choose your course folder in Settings to see this page.")?;
+    let look = move || material.look(&page.file, &page.page.to_string());
+    let (pictures, _) = tauri::async_runtime::spawn_blocking(look).await.map_err(text)??;
+    pictures.into_iter().next().ok_or_else(|| "This page can't be shown.".into())
+}
+
+/// A typed path, where `~` is the home folder.
+fn expand(handle: &AppHandle, folder: &str) -> Result<PathBuf, String> {
+    Ok(match folder.trim().strip_prefix("~/") {
+        Some(rest) => handle.path().home_dir().map_err(text)?.join(rest),
+        None => Path::new(folder.trim()).to_path_buf(),
+    })
 }
 
 #[tauri::command]
@@ -353,10 +436,7 @@ struct Imported {
 
 #[tauri::command]
 async fn import_learning(handle: AppHandle, app: State<'_, App>, folder: String) -> Result<Imported, String> {
-    let folder = match folder.trim().strip_prefix("~/") {
-        Some(rest) => handle.path().home_dir().map_err(text)?.join(rest),
-        None => Path::new(folder.trim()).to_path_buf(),
-    };
+    let folder = expand(&handle, &folder)?;
     let found = import::read(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let added = app.events.append(&found.entries, learner::now()).map_err(text)?;
     sync_now(handle);
@@ -380,6 +460,7 @@ fn stop(app: State<'_, App>, session: Uuid) {
 
 /// Sends a message, or asks again for the last reply when there is no text.
 /// `lesson` makes a new session a lesson, on the topic with that id if not empty.
+/// `vision` is whether the model can look at pictures.
 #[tauri::command]
 async fn send(
     handle: AppHandle,
@@ -388,6 +469,7 @@ async fn send(
     message: Option<String>,
     choice: Settings,
     lesson: Option<String>,
+    vision: bool,
     updates: Channel<Update>,
 ) -> Result<Outcome, String> {
     let name = choice.provider.name();
@@ -403,7 +485,7 @@ async fn send(
         }
         running.insert(session, cancel.clone());
     }
-    let result = reply(&app, &key, choice, session, new, message, lesson, &cancel, &updates).await;
+    let result = reply(&app, &key, choice, session, new, message, lesson, vision, &cancel, &updates).await;
     app.running.lock().unwrap().remove(&session);
     sync_now(handle);
     result
@@ -417,6 +499,7 @@ async fn reply(
     new: bool,
     message: Option<String>,
     lesson: Option<String>,
+    vision: bool,
     cancel: &CancellationToken,
     updates: &Channel<Update>,
 ) -> Result<Outcome, String> {
@@ -449,13 +532,19 @@ async fn reply(
         rules = format!("{rules}\n\n{}", config::TEACH);
     }
     rules = format!("{rules}\n\nToday is {}.\n\n{known}", learner::day(now));
-    if let Some(lesson) = &lesson {
-        rules = format!("{rules}\n\n{}", lesson.context());
+    let mut has_material = false;
+    if let Some(lesson) = &mut lesson {
+        lesson.resume(named(&history), history.iter().flat_map(|m| m.pages.clone()).collect());
+        // A folder that has moved shouldn't stop the lesson; Settings shows what is wrong.
+        let material = material(app).unwrap_or(None);
+        has_material = material.is_some();
+        lesson.use_material(material);
+        rules = format!("{rules}\n\n{}\n\n{}", lesson.context(), lesson.material_context());
     }
     let _ = updates.send(Update::Started { session, messages: show(app, &history)? });
 
     let mut drawn: Option<Instant> = None;
-    let list = lesson::tools();
+    let list = lesson::tools(has_material, vision);
     let mut run = lesson.as_mut().map(|lesson| |name: &str, arguments: &str| lesson.run(name, arguments));
     let tools = run.as_mut().map(|run| Tools { list: &list, run });
     let reply = app.clients[&provider]
@@ -479,6 +568,8 @@ async fn reply(
     if let Some(lesson) = &lesson {
         message.lesson = Some(lesson.topic.clone());
         message.records = lesson.records.clone();
+        message.concept = lesson.concept.clone();
+        message.pages = lesson.pages.clone();
     }
     app.store.append(session, &message).map_err(|e| format!("The reply could not be saved: {e}"))?;
     take_back(app, replaced)?;
@@ -493,9 +584,9 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
-            let (data, local) = match debug_var("BID_DATA_DIR") {
-                Some(dir) => (PathBuf::from(&dir).join("data"), PathBuf::from(dir).join("local")),
-                None => (app.path().app_data_dir()?.join("data"), app.path().app_config_dir()?),
+            let (data, local, cache) = match debug_var("BID_DATA_DIR") {
+                Some(dir) => (PathBuf::from(&dir).join("data"), PathBuf::from(&dir).join("local"), PathBuf::from(dir).join("cache")),
+                None => (app.path().app_data_dir()?.join("data"), app.path().app_config_dir()?, app.path().app_cache_dir()?.join("pages")),
             };
             let mut clients = HashMap::new();
             for provider in Provider::ALL {
@@ -511,12 +602,14 @@ fn main() {
                 settings: Mutex::new(Settings::load(&data)?),
                 running: Mutex::default(),
                 data,
+                local,
+                cache,
             });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             start, sync_now, set_repository, current_choice, sessions, open_session, models, set_choice, set_key, open_link, stop, send,
-            knowledge, sheet, correct, undo, import_learning
+            knowledge, sheet, correct, undo, import_learning, lesson_map, course_state, set_course_folder, page_picture
         ])
         .run(tauri::generate_context!())
         .expect("the window could not be opened");

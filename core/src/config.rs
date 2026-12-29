@@ -2,7 +2,10 @@
 
 use crate::provider::Provider;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use std::{fs, io, path::Path};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 pub const DEFAULT_TUTOR: &str = include_str!("tutor.md");
 
@@ -61,6 +64,23 @@ pub fn device_id(local: &Path) -> io::Result<String> {
     let device = Device { id: uuid::Uuid::new_v4() };
     write_json(&path, &device)?;
     Ok(device.id.to_string())
+}
+
+/// Where this device keeps the course files: a path, so it is never synced.
+#[derive(Default, Serialize, Deserialize)]
+struct Course {
+    folder: PathBuf,
+}
+
+/// The folder chosen in the app, else `COURSE_DIR`.
+pub fn course_folder(local: &Path) -> io::Result<Option<PathBuf>> {
+    let chosen = read_json::<Course>(&local.join("course.json"))?.map(|c| c.folder);
+    Ok(chosen.or_else(|| std::env::var_os("COURSE_DIR").map(PathBuf::from)).filter(|f| !f.as_os_str().is_empty()))
+}
+
+/// An empty path means no folder, even with `COURSE_DIR` set.
+pub fn set_course_folder(local: &Path, folder: PathBuf) -> io::Result<()> {
+    write_json(&local.join("course.json"), &Course { folder })
 }
 
 fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {

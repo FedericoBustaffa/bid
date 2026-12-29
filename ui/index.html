@@ -24,8 +24,13 @@
         <button id="model" title="Choose a model"></button>
         <select id="effort" title="How much the model thinks before replying" aria-label="Thinking level" hidden></select>
         <span id="cost" title="Cost of this chat"></span>
+        <button id="lesson-map-open" title="Show the map of this lesson (Ctrl+M)" aria-expanded="false" hidden>Map</button>
       </header>
       <div id="scroll"><div id="messages" aria-live="polite"></div></div>
+      <section id="lesson-map" aria-label="Map of this lesson" hidden>
+        <header><strong id="lesson-map-title"></strong><span id="lesson-map-note"></span><button id="lesson-map-close">Close</button></header>
+        <div id="lesson-map-box"></div>
+      </section>
       <p id="error" role="alert" hidden></p>
       <form id="composer">
         <textarea id="input" rows="1" placeholder="Ask something" aria-label="Message"></textarea>
@@ -64,6 +69,8 @@
 
     <dialog id="sheet"><div id="sheet-body"></div><div class="row"><button id="sheet-close">Close</button></div></dialog>
 
+    <dialog id="page"><p id="page-title"></p><div id="page-body"></div><div class="row"><button id="page-close">Close</button></div></dialog>
+
     <dialog id="models">
       <div id="providers" class="field" role="tablist"></div>
       <input id="model-search" type="search" placeholder="Search models" aria-label="Search models" />
@@ -75,9 +82,19 @@
       <p class="hint">API keys are stored in this computer's keyring and never synced.</p>
       <div id="keys"></div>
       <hr />
+      <form id="course-form">
+        <label for="course">Course folder</label>
+        <p class="hint">In lessons the tutor can search the PDFs in this folder. It only reads them, and the pages it opens go to the lesson's provider.</p>
+        <div class="field">
+          <input id="course" placeholder="~/courses" autocomplete="off" spellcheck="false" />
+          <button class="primary">Save</button>
+        </div>
+        <p id="course-state" class="hint"></p>
+      </form>
+      <hr />
       <form id="repo-form">
         <label for="repo">Sync repository</label>
-        <p class="hint">Chats, settings and tutor rules go to this git repository. Make sure it is private.</p>
+        <p class="hint">Chats, what you have learned, settings and tutor rules go to this git repository. Make sure it is private.</p>
         <input id="repo" placeholder="git@github.com:you/bid-data.git" autocomplete="off" spellcheck="false" />
         <p id="repo-state" class="hint"></p>
         <div class="row">

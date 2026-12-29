@@ -64,14 +64,27 @@ pub struct Reply {
 }
 
 /// What the model may do besides writing. `run` gets a tool's name and its arguments
-/// as JSON, and returns what to tell the model.
+/// as JSON, and returns what to give back.
 pub struct Tools<'a> {
     pub list: &'a Value,
-    pub run: &'a mut (dyn FnMut(&str, &str) -> String + Send),
+    pub run: &'a mut (dyn FnMut(&str, &str) -> ToolResult + Send),
+}
+
+#[derive(Debug, Default)]
+pub struct ToolResult {
+    pub text: String,
+    /// Pictures to show the model, as data addresses.
+    pub images: Vec<String>,
+}
+
+impl From<String> for ToolResult {
+    fn from(text: String) -> Self {
+        Self { text, images: Vec::new() }
+    }
 }
 
 /// How many times a model may use tools before it has to finish its reply.
-const ROUNDS: usize = 8;
+const ROUNDS: usize = 16;
 
 #[derive(Clone, Serialize)]
 pub struct Model {
@@ -85,6 +98,8 @@ pub struct Model {
     pub default_effort: Option<String>,
     /// It can use tools, which lessons need.
     pub tools: bool,
+    /// It can look at pictures.
+    pub vision: bool,
 }
 
 impl Client {
@@ -133,6 +148,7 @@ impl Client {
                     efforts: if m["thinking"] == json!(true) { google_efforts(id) } else { Vec::new() },
                     default_effort: None,
                     tools: true,
+                    vision: true,
                 })
             })
             .collect();
@@ -165,6 +181,7 @@ impl Client {
                     efforts: openrouter_efforts(&m["reasoning"]),
                     default_effort: m["reasoning"]["default_effort"].as_str().map(Into::into),
                     tools: m["supported_parameters"].as_array().is_some_and(|all| all.contains(&json!("tools"))),
+                    vision: m["architecture"]["input_modalities"].as_array().is_some_and(|all| all.contains(&json!("image"))),
                 })
             })
             .collect())
@@ -230,11 +247,13 @@ impl Client {
                 return if reply.text.is_empty() { Err("The model sent an empty reply".into()) } else { Ok(()) };
             };
             let mut results = Vec::new();
+            let mut images: Vec<Value> = Vec::new();
             for call in &round.calls {
                 let function = &call["function"];
                 let name = function["name"].as_str().unwrap_or_default();
                 let result = (tools.run)(name, function["arguments"].as_str().unwrap_or_default());
-                results.push(json!({ "role": "tool", "tool_call_id": call["id"], "content": result }));
+                results.push(json!({ "role": "tool", "tool_call_id": call["id"], "content": result.text }));
+                images.extend(result.images.into_iter().map(|url| json!({ "type": "image_url", "image_url": { "url": url } })));
             }
             // Otherwise some models write the same reply again after the tools, and others only the rest.
             if let Some(last) = results.last_mut().filter(|_| !round.text.is_empty()) {
@@ -249,6 +268,11 @@ impl Client {
             let messages = request["messages"].as_array_mut().expect("built above");
             messages.push(said);
             messages.extend(results);
+            if !images.is_empty() {
+                // Few providers take pictures inside a tool's result.
+                images.insert(0, json!({ "type": "text", "text": "The pages you asked to see, in order:" }));
+                messages.push(json!({ "role": "user", "content": images }));
+            }
         }
         Err("The model kept using tools without finishing its reply".into())
     }

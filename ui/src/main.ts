@@ -1,14 +1,17 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { closeKnowledge, onOpenSession, onStudy, openKnowledge, refreshKnowledge } from "./knowledge";
+import { MapView, type Topic } from "./map";
 import { drawMath } from "./math";
 
 interface Summary { id: string; title: string; updated: number; lesson: boolean }
+interface PageRef { file: string; page: number }
+interface CourseState { folder: string; files: number; error: string | null }
 interface Recorded { html: string; entries: string[]; undone: boolean }
-interface Shown { role: "user" | "assistant"; html: string; provider: Provider | null; model: string | null; effort: string | null; cost: number | null; tokens: number | null; incomplete: string | null; lesson: string | null; records: Recorded[] }
+interface Shown { role: "user" | "assistant"; html: string; provider: Provider | null; model: string | null; effort: string | null; cost: number | null; tokens: number | null; incomplete: string | null; lesson: string | null; records: Recorded[]; pages: PageRef[] }
 type Provider = "openrouter" | "google";
 interface Choice { provider: Provider; model: string; effort?: string | null }
-interface Model { provider: Provider; id: string; name: string; price: [number, number] | null; efforts: string[]; default_effort: string | null; tools: boolean }
+interface Model { provider: Provider; id: string; name: string; price: [number, number] | null; efforts: string[]; default_effort: string | null; tools: boolean; vision: boolean }
 interface KeyState { provider: Provider; name: string; saved: boolean; variable: string | null; error: string | null }
 interface Start { sessions: Summary[]; choice: Choice; keys: KeyState[]; repository: string | null }
 interface SyncState { running: boolean; error: string | null; received: boolean }
@@ -56,6 +59,7 @@ function draw() {
     ...chat.messages.map((m, i) => {
       const node = element("article", m.role);
       node.append(body(m.html));
+      if (m.pages.length) node.append(pageList(m.pages));
       if (m.records.length) node.append(recordList(m.records));
       if (m.role === "assistant") {
         const last = i === chat.messages.length - 1;
@@ -86,6 +90,7 @@ function draw() {
   ].filter(Boolean).join(" + ");
   drawChoice();
   drawState();
+  drawLessonMap().catch(fail);
 }
 
 function drawLive() {
@@ -104,6 +109,63 @@ function drawState() {
   for (const item of $("sessions").querySelectorAll("li")) item.toggleAttribute("data-open", item.dataset.id === chat.id);
 }
 
+/** The course pages a reply is based on, one button per page. */
+function pageList(pages: PageRef[]) {
+  const line = element("div", "pages");
+  for (const file of new Set(pages.map((p) => p.file))) {
+    const name = element("span", "", file.split("/").at(-1));
+    name.title = file;
+    line.append(name);
+    for (const page of pages.filter((p) => p.file === file).sort((a, b) => a.page - b.page)) {
+      const button = element("button", "", `p. ${page.page}`);
+      button.onclick = () => showPage(page);
+      line.append(button);
+    }
+  }
+  if (pages.length <= 12) return line;
+  const folded = element("details", "folded");
+  folded.append(element("summary", "", `Read ${pages.length} course pages`), line);
+  return folded;
+}
+
+async function showPage(page: PageRef) {
+  $("page-title").textContent = `${page.file}, p. ${page.page}`;
+  $("page-body").replaceChildren(element("p", "waiting", "Opening…"));
+  $<HTMLDialogElement>("page").showModal();
+  try {
+    const picture = document.createElement("img");
+    picture.src = await invoke<string>("page_picture", { page });
+    picture.alt = $("page-title").textContent!;
+    $("page-body").replaceChildren(picture);
+  } catch (e) {
+    $("page-body").replaceChildren(element("p", "", String(e)));
+  }
+}
+
+const lessonMap = new MapView($("lesson-map-box"), (concept) => {
+  if (chat.lesson) openKnowledge(chat.lesson, concept);
+});
+
+/** Shows, hides or refreshes the map of the open lesson. */
+async function drawLessonMap(show = !$("lesson-map").hidden) {
+  const shown = chat;
+  const button = $("lesson-map-open");
+  button.hidden = !shown.lesson || !shown.id;
+  const map = show && !button.hidden
+    ? await invoke<{ topic: Topic; current: string | null } | null>("lesson_map", { session: shown.id })
+    : null;
+  if (chat !== shown) return; // another chat was opened meanwhile
+  $("lesson-map").hidden = !map;
+  button.setAttribute("aria-expanded", String(!!map));
+  if (!map) return;
+  const { concepts, name } = map.topic;
+  const steps = concepts.filter((c) => !c.root && !c.goal);
+  const covered = steps.filter((c) => c.status !== "new" && c.status !== "learning").length;
+  $("lesson-map-title").textContent = name;
+  $("lesson-map-note").textContent = `${covered} of ${steps.length} covered`;
+  lessonMap.draw(concepts, { current: map.current ?? "" });
+}
+
 function recordList(records: Recorded[]) {
   const all = element("ul", "records");
   for (const record of records) {
@@ -120,6 +182,7 @@ function recordList(records: Recorded[]) {
           await invoke("undo", { entries: record.entries });
           record.undone = true;
           all.replaceWith(recordList(records));
+          drawLessonMap().catch(fail);
         } catch (e) {
           fail(e);
         }
@@ -174,7 +237,7 @@ async function open(id: string) {
     try {
       opened.messages = await invoke<Shown[]>("open_session", { session: id });
       opened.choice = lastUsed(opened.messages) ?? opened.choice;
-      opened.lesson = opened.messages[0]?.lesson ?? null;
+      opened.lesson = opened.messages.at(-1)?.lesson ?? null;
     } catch (e) {
       opened.error = String(e);
     }
@@ -214,7 +277,7 @@ async function send(message: string | null) {
   };
   let outcome: Outcome | null = null;
   try {
-    outcome = await invoke<Outcome>("send", { session: target.id, message, choice: target.choice, lesson: target.lesson, updates });
+    outcome = await invoke<Outcome>("send", { session: target.id, message, choice: target.choice, lesson: target.lesson, vision: currentModel()?.vision ?? false, updates });
   } catch (e) {
     target.error = String(e);
   }
@@ -222,6 +285,7 @@ async function send(message: string | null) {
   if (target.id) busy.delete(target.id);
   if (outcome) {
     target.messages = outcome.messages;
+    if (target.lesson !== null) target.lesson = outcome.messages.at(-1)?.lesson ?? target.lesson;
     target.error = outcome.error;
   }
   if (chat === target) {
@@ -440,6 +504,7 @@ window.addEventListener("focus", () => { if (Date.now() - lastSync > 60_000) syn
 $("knowledge-open").onclick = () => openKnowledge();
 function begin(lesson: string | null, text = "") {
   closeKnowledge();
+  $("lesson-map").hidden = true;
   chat = blank(lesson);
   draw();
   if (text) setInput(text);
@@ -470,9 +535,35 @@ $("model").onclick = () => {
   showTab(chat.choice.provider);
 };
 $("model-search").oninput = drawModels;
-$("settings-open").onclick = () => settingsDialog.showModal();
+function courseState({ folder, files, error }: CourseState) {
+  $<HTMLInputElement>("course").value = folder;
+  $("course-state").textContent = error ?? (folder ? `${files} ${files === 1 ? "PDF" : "PDFs"} found.` : "No folder chosen.");
+}
+$("course-form").onsubmit = async (event) => {
+  event.preventDefault();
+  try {
+    courseState(await invoke<CourseState>("set_course_folder", { folder: $<HTMLInputElement>("course").value }));
+  } catch (e) {
+    $("course-state").textContent = String(e);
+  }
+};
+$("settings-open").onclick = () => {
+  settingsDialog.showModal();
+  invoke<CourseState>("course_state").then(courseState, (e) => { $("course-state").textContent = String(e); });
+};
 $("settings-close").onclick = () => settingsDialog.close();
-for (const dialog of [modelsDialog, settingsDialog]) {
+$("lesson-map-open").onclick = () => drawLessonMap($("lesson-map").hidden === true).catch(fail);
+$("lesson-map-close").onclick = () => { drawLessonMap(false).catch(fail); input.focus(); };
+document.addEventListener("keydown", (event) => {
+  if ($("chat").hidden || document.querySelector("dialog[open]")) return;
+  if (event.key === "Escape" && !$("lesson-map").hidden) drawLessonMap(false).catch(fail);
+  if (event.key.toLowerCase() === "m" && event.ctrlKey && !event.altKey && !event.shiftKey) {
+    event.preventDefault();
+    drawLessonMap($("lesson-map").hidden === true).catch(fail);
+  }
+});
+$("page-close").onclick = () => $<HTMLDialogElement>("page").close();
+for (const dialog of [modelsDialog, settingsDialog, $<HTMLDialogElement>("page")]) {
   dialog.onclick = (event) => { if (event.target === dialog) dialog.close(); };
 }
 document.addEventListener("click", (event) => {

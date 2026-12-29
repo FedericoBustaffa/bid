@@ -4,7 +4,7 @@
 //! Each device writes only its own file. Every message names the one it follows,
 //! so files from several devices merge by themselves into a tree.
 
-use crate::{log, provider::Provider};
+use crate::{log, material::PageRef, provider::Provider};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -59,6 +59,12 @@ pub struct Message {
     /// What this reply added to the learner memory.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub records: Vec<Recorded>,
+    /// The concept the lesson is on, if the tutor said which.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub concept: Option<String>,
+    /// Pages of the course files that this reply read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pages: Vec<PageRef>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -70,7 +76,7 @@ pub struct Recorded {
 impl Message {
     pub fn new(parent: Option<Uuid>, role: Role, text: String) -> Self {
         let time = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-        Self { id: Uuid::now_v7(), parent, time, role, text, provider: None, model: None, effort: None, usage: None, incomplete: None, lesson: None, records: Vec::new() }
+        Self { id: Uuid::now_v7(), parent, time, role, text, provider: None, model: None, effort: None, usage: None, incomplete: None, lesson: None, records: Vec::new(), concept: None, pages: Vec::new() }
     }
 
     /// Early replies didn't record the provider, but OpenRouter's ids have a slash.

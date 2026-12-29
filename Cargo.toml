@@ -4,3 +4,19 @@ resolver = "2"
 
 [profile.release]
 strip = true
+
+# Reading PDFs is far too slow without this, also while developing.
+[profile.dev.package.hayro]
+opt-level = 2
+[profile.dev.package.hayro-font]
+opt-level = 2
+[profile.dev.package.hayro-interpret]
+opt-level = 2
+[profile.dev.package.hayro-syntax]
+opt-level = 2
+[profile.dev.package.vello_common]
+opt-level = 2
+[profile.dev.package.vello_cpu]
+opt-level = 2
+[profile.dev.package.jpeg-encoder]
+opt-level = 2

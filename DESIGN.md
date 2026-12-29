@@ -124,8 +124,12 @@ bid-data/
   sandboxed panel. No generated video.
 - **Code:** a small Python editor in chat. A reference solution is run to produce
   expected outputs, and all code runs in a sandbox (proposed).
-- **Course material:** PDF reading, including formulas and figures (proposed).
-  Course files are read-only.
+- **Course material** (built): in lessons the tutor searches the PDFs of one folder,
+  chosen on each device, reads their text, and looks at pages as pictures for figures
+  and formulas. The app only reads, and only inside that folder. Each reply shows the
+  pages it read, and a click opens them. The text is taken once and cached on the device.
+- **Lesson map** (built): an overlay with the lesson's topic, the status of each concept
+  and the current one highlighted.
 - **Handwriting:** a companion that works only when paired with a session.
   - Photo: send and keep nothing on the phone.
   - Tablet: plain A4 canvas with a send button and palm rejection.
@@ -145,7 +149,7 @@ bid-data/
 1. Chat with correct math, through OpenRouter. (built 2026-12-29)
 2. Full sync, learner memory and map, with a one-time import of `Learning/`. (built
    2026-12-29)
-3. Teach mode (built 2026-12-29, without reading course files) and note review.
+3. Teach mode (built 2026-12-29) and note review.
 4. Practice mode with the code editor and tests.
 5. Visual panel.
 6. Handwriting companion, after an early latency prototype.

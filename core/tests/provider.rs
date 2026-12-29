@@ -1,6 +1,6 @@
 //! The client against a local server that speaks like the real ones.
 
-use bid_core::{provider::{Client, Provider, Reply, Tools}, session::{Message, Role}};
+use bid_core::{provider::{Client, Provider, Reply, ToolResult, Tools}, session::{Message, Role}};
 use std::time::Duration;
 use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpListener};
 use tokio_util::sync::CancellationToken;
@@ -159,7 +159,7 @@ async fn with_tools(provider: Provider, replies: Vec<String>) -> (Reply, Vec<ser
         asked
     });
     let mut ran = Vec::new();
-    let mut run = |name: &str, arguments: &str| { ran.push(format!("{name} {arguments}")); "done".to_string() };
+    let mut run = |name: &str, arguments: &str| { ran.push(format!("{name} {arguments}")); ToolResult { text: "done".into(), images: if name == "look" { vec!["data:x".into()] } else { vec![] } } };
     let list = serde_json::json!([{ "type": "function", "function": { "name": "note" } }]);
     let history = [Message::new(None, Role::User, "hi".into())];
     let tools = Tools { list: &list, run: &mut run };
@@ -178,7 +178,7 @@ async fn tools_run_and_the_reply_goes_on() {
         json!({ "choices": [{ "delta": { "content": "Good.", "reasoning_details": [{ "type": "reasoning.text", "text": "hm", "index": 0 }] } }] }),
         json!({ "choices": [{ "delta": { "tool_calls": [{ "index": 0, "id": "a", "type": "function", "function": { "name": "note", "arguments": "{\"x\"" } }] } }] }),
         json!({ "choices": [{ "delta": { "tool_calls": [{ "index": 0, "function": { "arguments": ":1}" } }] } }] }),
-        json!({ "choices": [{ "delta": { "tool_calls": [{ "index": 1, "id": "b", "function": { "name": "note", "arguments": "{}" } }] }, "finish_reason": "tool_calls" }] }),
+        json!({ "choices": [{ "delta": { "tool_calls": [{ "index": 1, "id": "b", "function": { "name": "look", "arguments": "{}" } }] }, "finish_reason": "tool_calls" }] }),
         json!({ "choices": [], "usage": { "prompt_tokens": 10, "completion_tokens": 2, "cost": 0.5 } }),
     ]);
     let second = events(&[
@@ -189,7 +189,8 @@ async fn tools_run_and_the_reply_goes_on() {
     assert_eq!((reply.text.as_str(), reply.incomplete), ("Next?", None));
     let usage = reply.usage.unwrap();
     assert_eq!((usage.prompt_tokens, usage.completion_tokens, usage.cost), (30, 5, Some(0.75)));
-    assert_eq!(ran, ["note {\"x\":1}", "note {}"]);
+    assert_eq!(ran, ["note {\"x\":1}", "look {}"]);
+    assert_eq!(asked[1]["messages"][5]["content"][1]["image_url"]["url"], "data:x");
     let sent = asked[1]["messages"].as_array().unwrap();
     assert_eq!(sent[2]["reasoning_details"][0]["text"], "hm");
     assert_eq!(sent[2]["tool_calls"][0], json!({ "id": "a", "type": "function", "function": { "name": "note", "arguments": "{\"x\":1}" } }));

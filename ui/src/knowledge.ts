@@ -1,25 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
-import { layout } from "./layout";
-import { drawMath } from "./math";
+import { html, label, make, MapView, names, type Concept, type Status, type Topic, type Moment } from "./map";
 
-type Status = "new" | "assumed" | "learning" | "overview" | "shaky" | "solid" | "fading" | "faded";
-interface Moment { time: number; text: string; session: string | null }
-interface Concept {
-  id: string; name: string; requires: string[]; root: boolean; goal: boolean; sources: string; sheet: string | null;
-  status: Status; chance: number | null; checked: number | null; history: Moment[];
-}
-interface Topic {
-  id: string; name: string; goal: string; concepts: Concept[]; last: number;
-  misconceptions: { text: string; resolved: boolean; time: number }[]; review: string[]; questions: Moment[];
-}
 
 const DAY = 86_400_000;
 /** How far ahead the timeline goes, to show what fades without review. */
 const AHEAD = 180;
-const names: Record<Status, string> = {
-  solid: "solid", fading: "fading", faded: "faded", shaky: "shaky",
-  learning: "in progress", overview: "overview only", assumed: "assumed", new: "not studied",
-};
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const view = $("knowledge");
@@ -28,12 +13,15 @@ let topics: Topic[] = [];
 let topicId = "";
 let selected = "";
 let latestRequest = 0;
-/** The map's scale. Null keeps the whole map in view. */
-let zoom: number | null = null;
-/** Below this, names can't be read, so the map scrolls instead. */
-const SMALLEST = 0.5;
+const map = new MapView($("map"), (id) => {
+  selected = id === selected ? "" : id;
+  draw();
+});
 
-export async function openKnowledge() {
+/** Opens on a concept, if given. */
+export async function openKnowledge(topic = "", concept = "") {
+  if (topic) [topicId, selected] = [topic, concept];
+  map.fit();
   view.hidden = false;
   $("chat").hidden = true;
   when.value = "0";
@@ -94,85 +82,15 @@ function draw() {
   $("topic").replaceChildren(...topics.map((t) => new Option(t.name, t.id, false, t === topic)));
   $("counts").textContent = "";
   if (!topic) {
-    $("map").replaceChildren();
+    map.clear();
     $("detail").replaceChildren();
     return;
   }
   const count = (s: Status) => topic.concepts.filter((c) => !c.goal && c.status === s).length;
   $("counts").textContent = (Object.keys(names) as Status[]).filter(count).map((s) => `${count(s)} ${names[s]}`).join(" · ");
-  drawMap(topic);
+  map.draw(topic.concepts, { selected });
   drawDetail(topic);
 }
-
-function label(concept: Concept) {
-  if (concept.goal && concept.status === "new") return "goal";
-  const chance = concept.chance !== null && ["solid", "fading", "faded"].includes(concept.status);
-  return names[concept.status] + (chance ? ` · ${Math.round(concept.chance! * 100)}%` : "");
-}
-
-function drawMap(topic: Topic) {
-  const placed = layout(topic.concepts);
-  const canvas = make("div", "canvas");
-  canvas.style.width = `${placed.width}px`;
-  canvas.style.height = `${placed.height}px`;
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("width", String(placed.width));
-  svg.setAttribute("height", String(placed.height));
-  for (const edge of placed.edges) {
-    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-    path.setAttribute("d", edge.path);
-    if (edge.from === selected || edge.to === selected) path.setAttribute("data-near", "");
-    svg.append(path);
-  }
-  canvas.append(svg);
-  for (const concept of topic.concepts) {
-    const node = make("button", "node");
-    const { x, y } = placed.at.get(concept.id)!;
-    node.style.left = `${x}px`;
-    node.style.top = `${y}px`;
-    node.dataset.status = concept.status;
-    node.setAttribute("aria-pressed", String(concept.id === selected));
-    node.append(html("span", concept.name, "name"), make("small", "", label(concept)));
-    node.onclick = () => {
-      selected = concept.id === selected ? "" : concept.id;
-      draw();
-    };
-    canvas.append(node);
-  }
-  const { scrollLeft, scrollTop } = $("map");
-  // Scaled as a drawing, so that text keeps its lines; the frame gives it the scaled size.
-  const frame = make("div", "frame");
-  frame.append(canvas);
-  $("map").replaceChildren(frame);
-  applyZoom();
-  if (zoom !== null) $("map").scrollTo(scrollLeft, scrollTop);
-}
-
-function applyZoom() {
-  const map = $("map");
-  const frame = map.firstElementChild as HTMLElement | null;
-  if (!frame) return;
-  const canvas = frame.firstElementChild as HTMLElement;
-  const [width, height] = [parseFloat(canvas.style.width), parseFloat(canvas.style.height)];
-  const fit = Math.min(1, map.clientWidth / width, map.clientHeight / height);
-  const scale = zoom ?? Math.max(SMALLEST, fit);
-  canvas.style.transform = `scale(${scale})`;
-  frame.dataset.scale = String(scale);
-  frame.style.width = `${Math.floor(width * scale)}px`;
-  frame.style.height = `${Math.floor(height * scale)}px`;
-  if (zoom === null) map.scrollLeft = (map.scrollWidth - map.clientWidth) / 2;
-}
-
-function zoomBy(factor: number) {
-  const map = $("map");
-  const before = currentZoom();
-  const middle = [(map.scrollLeft + map.clientWidth / 2) / before, (map.scrollTop + map.clientHeight / 2) / before];
-  zoom = Math.min(2, Math.max(0.3, before * factor));
-  applyZoom();
-  map.scrollTo(middle[0] * zoom - map.clientWidth / 2, middle[1] * zoom - map.clientHeight / 2);
-}
-
-const currentZoom = () => Number(($("map").firstElementChild as HTMLElement | null)?.dataset.scale ?? 1);
 
 function drawDetail(topic: Topic) {
   const concept = topic.concepts.find((c) => c.id === selected);
@@ -272,37 +190,16 @@ function listOf(items: string[]) {
   return list;
 }
 
-function make(tag: string, className: string, text = "") {
-  const node = document.createElement(tag);
-  node.className = className;
-  node.textContent = text;
-  return node;
-}
-
-/** For text the Rust side has already rendered and escaped. */
-function html(tag: string, content: string, className = "") {
-  const node = make(tag, className);
-  node.innerHTML = content;
-  drawMath(node);
-  return node;
-}
-
-$("zoom-in").onclick = () => zoomBy(1.25);
-$("zoom-out").onclick = () => zoomBy(0.8);
-$("zoom-fit").onclick = () => { zoom = null; if (topics.length) draw(); };
-$("map").addEventListener("wheel", (event) => {
-  if (!event.ctrlKey) return;
-  event.preventDefault();
-  zoomBy(event.deltaY < 0 ? 1.1 : 1 / 1.1);
-}, { passive: false });
-new ResizeObserver(() => { if (zoom === null && !view.hidden) applyZoom(); }).observe($("map"));
+$("zoom-in").onclick = () => map.zoomBy(1.25);
+$("zoom-out").onclick = () => map.zoomBy(0.8);
+$("zoom-fit").onclick = () => map.fit();
 
 when.oninput = load;
 $("today").onclick = () => { when.value = "0"; load(); };
 $("topic").onchange = () => {
   topicId = $<HTMLSelectElement>("topic").value;
   selected = "";
-  zoom = null;
+  map.fit();
   draw();
 };
 $("sheet-close").onclick = () => $<HTMLDialogElement>("sheet").close();

@@ -10,13 +10,15 @@ cargo test                         # tests
 cargo test -p bid -- --ignored     # keyring test, needs a desktop session
 ```
 
-- `core/`: math and Markdown, sessions, model providers, sync. No window needed.
+- `core/`: math and Markdown, sessions, lessons, learner memory, PDFs, model providers, sync. No window needed.
 - `src-tauri/`: the desktop app around it.
 - `ui/`: the interface.
 
 On Linux, sessions, settings and the tutor's rules (`config/tutor.md`, which you
 can edit) are in `~/.local/share/dev.breakitdown.desktop/data/`. API keys are in
 the system keyring, or in `OPENROUTER_API_KEY` and `GEMINI_API_KEY`.
+
+Lessons can use your course PDFs: choose their folder in Settings, or set `COURSE_DIR`.
 
 To sync, connect a private git repository in Settings. Git on that computer must
 be able to open it without asking for a password.
