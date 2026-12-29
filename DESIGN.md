@@ -51,26 +51,20 @@ Covering a concept once does not mean you still have it.
   ones.
 - Using a concept correctly inside a new exercise counts as a recall.
 
-Proposed: base the formula on FSRS
-([fsrs-rs](https://github.com/open-spaced-repetition/fsrs-rs)). It was designed
-for flashcards, so it needs tuning for concepts.
+Built with the FSRS-5 formula and its default weights. They were fitted on
+flashcards, so for whole concepts they are starting values to tune with real use.
 
-### 4.3 Storage (proposed)
+### 4.3 Storage (built)
 
-SQLite, with its built-in text search. No vector database for now.
+The history files in `events/` are replayed in memory when needed, with no database
+for now: 20,000 answers replay in about 25 ms in a debug build. The files stay the source
+of truth, so SQLite can be added later, for example to search notes and PDFs.
 
-| Table            | Holds                                               |
-| ---------------- | --------------------------------------------------- |
-| `concepts`       | name, short description, topic                      |
-| `dependencies`   | which concept requires which                        |
-| `events`         | question, answer, verdict, hints, date              |
-| `memory`         | strength, last recall, next review                  |
-| `misconceptions` | open and resolved, linked to events                 |
-| `sources`        | notes and course pages behind each concept          |
-| `profile`        | goals and preferences                               |
+The tutor gets a summary in its instructions: concepts by status, and open
+misconceptions. It goes to whichever provider the chat uses.
 
-The model queries only what it needs and gets back short summaries, to save
-tokens.
+Concepts that appear in several topics are still separate. Joining them into one
+graph is left for step 3, when the tutor can propose which are the same.
 
 ## 5. Synchronization
 
@@ -97,8 +91,7 @@ bid-data/
 └── sessions/<session-id>/<device>.jsonl      append-only messages
 ```
 
-- These files are the source of truth. Each device builds its SQLite database
-  from them, and the database is never committed.
+- These files are the source of truth. Everything else is worked out from them.
 - Changes to concepts, dependencies, goals and your corrections are events too.
 - Each device writes only its own files, so git has no conflicting edits.
 - Each message names the one it follows. If a session is continued on two
@@ -143,7 +136,8 @@ bid-data/
 ## 8. Build order (proposed)
 
 1. Chat with correct math, through OpenRouter. (built 2026-12-29)
-2. Full sync (built 2026-12-29), then learner memory and map, with a one-time import of `Learning/`.
+2. Full sync, learner memory and map, with a one-time import of `Learning/`. (built
+   2026-12-29; the tutor reads the memory, but adds to it only from step 3)
 3. Teach mode and note review.
 4. Practice mode with the code editor and tests.
 5. Visual panel.

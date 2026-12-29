@@ -2,6 +2,8 @@
 
 use bid_core::{
     config::{self, Settings},
+    import,
+    learner::{self, Entry, Event, Events, Level, Source, Topic},
     provider::{Client, Model, Provider},
     render::{is_safe_url, render, Mode},
     session::{Message, Role, Store, Summary},
@@ -11,7 +13,7 @@ use serde::Serialize;
 use std::{
     collections::HashMap,
     fmt::Display,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -26,6 +28,7 @@ const REDRAW: Duration = Duration::from_millis(50);
 struct App {
     data: PathBuf,
     store: Store,
+    events: Events,
     clients: HashMap<Provider, Client>,
     sync: Sync,
     settings: Mutex<Settings>,
@@ -256,6 +259,72 @@ async fn set_key(provider: Provider, key: String) -> Result<KeyState, String> {
     Ok(key_state(provider).await)
 }
 
+#[derive(Serialize)]
+struct Knowledge {
+    topics: Vec<Topic>,
+    /// The first thing recorded, if any.
+    first: Option<u64>,
+}
+
+/// The learner at a moment, with its text as HTML. Sheets are left out: `sheet` reads them.
+#[tauri::command]
+async fn knowledge(app: State<'_, App>, at: u64) -> Result<Knowledge, String> {
+    let entries = app.events.load().map_err(text)?;
+    let mut topics = learner::state(&entries, at);
+    let html = |s: &mut String| *s = render(s, Mode::Complete);
+    let short = |s: &mut String| {
+        *s = render(s, Mode::Complete).trim().trim_start_matches("<p>").trim_end_matches("</p>").into()
+    };
+    for topic in &mut topics {
+        topic.sheets.clear();
+        short(&mut topic.goal);
+        topic.review.iter_mut().for_each(short);
+        topic.misconceptions.iter_mut().for_each(|m| short(&mut m.text));
+        topic.questions.iter_mut().for_each(|q| html(&mut q.text));
+        for concept in &mut topic.concepts {
+            short(&mut concept.name);
+            short(&mut concept.sources);
+            concept.history.iter_mut().for_each(|h| html(&mut h.text));
+        }
+    }
+    Ok(Knowledge { topics, first: entries.first().map(|e| e.time) })
+}
+
+#[tauri::command]
+async fn sheet(app: State<'_, App>, topic: String, name: String) -> Result<String, String> {
+    let topics = learner::state(&app.events.load().map_err(text)?, learner::now());
+    let found = topics.iter().find(|t| t.id == topic).and_then(|t| t.sheets.get(&name));
+    Ok(render(&import::sheet_markdown(found.ok_or("This sheet was not imported.")?), Mode::Complete))
+}
+
+/// Your own word on a concept, kept as evidence like everything else.
+#[tauri::command]
+async fn correct(handle: AppHandle, app: State<'_, App>, concept: String, level: Level) -> Result<(), String> {
+    let time = learner::now();
+    let event = Event::Assessed { concept, level, by: Source::You, note: String::new() };
+    app.events.append(&[Entry { id: Uuid::now_v7(), time, event }], time).map_err(text)?;
+    sync_now(handle);
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct Imported {
+    added: usize,
+    warnings: Vec<String>,
+}
+
+#[tauri::command]
+async fn import_learning(handle: AppHandle, app: State<'_, App>, folder: String) -> Result<Imported, String> {
+    let folder = match folder.trim().strip_prefix("~/") {
+        Some(rest) => handle.path().home_dir().map_err(text)?.join(rest),
+        None => Path::new(folder.trim()).to_path_buf(),
+    };
+    let found = import::read(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    let added = app.events.append(&found.entries, learner::now()).map_err(text)?;
+    sync_now(handle);
+    Ok(Imported { added, warnings: found.warnings })
+}
+
 #[tauri::command]
 fn open_link(handle: tauri::AppHandle, url: String) -> Result<(), String> {
     if !is_safe_url(&url) {
@@ -310,7 +379,12 @@ async fn reply(
     cancel: &CancellationToken,
     updates: &Channel<Update>,
 ) -> Result<Outcome, String> {
-    let rules = config::tutor_rules(&app.data).map_err(text)?;
+    let mut rules = config::tutor_rules(&app.data).map_err(text)?;
+    let now = learner::now();
+    let known = learner::summary(&learner::state(&app.events.load().map_err(text)?, now));
+    if !known.is_empty() {
+        rules = format!("{rules}\n\nToday is {}.\n\n{known}", learner::day(now));
+    }
     let mut history = if new { Vec::new() } else { app.store.load(session).map_err(text)? };
     match message {
         Some(typed) => {
@@ -364,8 +438,10 @@ fn main() {
                 let base = debug_var("BID_BASE_URL").unwrap_or_else(|| provider.base_url().into());
                 clients.insert(provider, Client::new(provider, base)?);
             }
+            let device = config::device_id(&local)?;
             app.manage(App {
-                store: Store::new(&data, config::device_id(&local)?),
+                store: Store::new(&data, device.clone()),
+                events: Events::new(&data, device),
                 clients,
                 sync: Sync::new(&data),
                 settings: Mutex::new(Settings::load(&data)?),
@@ -375,7 +451,8 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            start, sync_now, set_repository, current_choice, sessions, open_session, models, set_choice, set_key, open_link, stop, send
+            start, sync_now, set_repository, current_choice, sessions, open_session, models, set_choice, set_key, open_link, stop, send,
+            knowledge, sheet, correct, import_learning
         ])
         .run(tauri::generate_context!())
         .expect("the window could not be opened");

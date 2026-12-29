@@ -1,6 +1,9 @@
 //! Everything the tutor does that doesn't need a window.
 
 pub mod config;
+pub mod import;
+pub mod learner;
+mod log;
 pub mod provider;
 pub mod render;
 pub mod session;

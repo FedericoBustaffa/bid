@@ -8,11 +8,12 @@
   <body>
     <nav>
       <button id="new">New chat</button>
+      <button id="knowledge-open">Knowledge</button>
       <ul id="sessions"></ul>
       <button id="sync" class="hint" title="Sync now" hidden></button>
       <button id="settings-open">Settings</button>
     </nav>
-    <main>
+    <main id="chat">
       <header>
         <button id="model" title="Choose a model"></button>
         <select id="effort" title="How much the model thinks before replying" aria-label="Thinking level" hidden></select>
@@ -25,6 +26,37 @@
         <button id="send">Send</button>
       </form>
     </main>
+
+    <main id="knowledge" hidden>
+      <header>
+        <select id="topic" aria-label="Topic"></select>
+        <span id="counts"></span>
+        <span id="zoom" class="field">
+          <button id="zoom-out" aria-label="Zoom out">−</button>
+          <button id="zoom-fit">Fit</button>
+          <button id="zoom-in" aria-label="Zoom in">+</button>
+        </span>
+      </header>
+      <div id="empty" hidden>
+        <p>Nothing recorded yet. You can start from the <code>Learning</code> folder of your vault. It is only read, never changed.</p>
+        <form id="import" class="field">
+          <input id="import-folder" value="~/vault/Learning" aria-label="Learning folder" spellcheck="false" />
+          <button class="primary">Import</button>
+        </form>
+      </div>
+      <div id="study" hidden>
+        <div id="map"></div>
+        <aside id="detail"></aside>
+      </div>
+      <footer id="timeline" hidden>
+        <button id="today">Today</button>
+        <input id="when" type="range" step="1" aria-label="Date" />
+        <output id="when-label"></output>
+      </footer>
+      <p id="knowledge-error" role="alert" hidden></p>
+    </main>
+
+    <dialog id="sheet"><div id="sheet-body"></div><div class="row"><button id="sheet-close">Close</button></div></dialog>
 
     <dialog id="models">
       <div id="providers" class="field" role="tablist"></div>

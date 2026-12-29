@@ -4,12 +4,11 @@
 //! Each device writes only its own file. Every message names the one it follows,
 //! so files from several devices merge by themselves into a tree.
 
-use crate::provider::Provider;
+use crate::{log, provider::Provider};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
-    fs::{self, File, OpenOptions},
-    io::{self, Read, Seek, SeekFrom, Write},
+    fs, io,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -97,21 +96,8 @@ impl Store {
     }
 
     pub fn append(&self, session: Uuid, message: &Message) -> io::Result<()> {
-        let dir = self.root.join(session.to_string());
-        fs::create_dir_all(&dir)?;
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .read(true)
-            .open(dir.join(format!("{}.jsonl", self.device)))?;
-        let mut line = Vec::new();
-        if ends_mid_line(&mut file)? {
-            line.push(b'\n'); // a crash cut the last record: keep it from spoiling this one
-        }
-        serde_json::to_writer(&mut line, &Record::Message(message.clone()))?;
-        line.push(b'\n');
-        file.write_all(&line)?;
-        file.sync_data()
+        let file = self.root.join(session.to_string()).join(format!("{}.jsonl", self.device));
+        log::append(&file, [&Record::Message(message.clone())])
     }
 
     /// The conversation that ends at the most recent message.
@@ -138,32 +124,14 @@ impl Store {
     }
 
     fn read_all(&self, dir: &Path) -> io::Result<Vec<Message>> {
-        let mut out = Vec::new();
-        for entry in fs::read_dir(dir)? {
-            let path = entry?.path();
-            if path.extension().map_or(true, |e| e != "jsonl") {
-                continue;
-            }
-            for line in fs::read(&path)?.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
-                match serde_json::from_slice(line) {
-                    Ok(Record::Message(message)) => out.push(message),
-                    Ok(Record::Unknown) => {}
-                    Err(e) => eprintln!("skipping a damaged record in {}: {e}", path.display()),
-                }
-            }
-        }
-        Ok(out)
+        Ok(log::read_folder(dir)?
+            .into_iter()
+            .filter_map(|record| match record {
+                Record::Message(message) => Some(message),
+                Record::Unknown => None,
+            })
+            .collect())
     }
-}
-
-fn ends_mid_line(file: &mut File) -> io::Result<bool> {
-    if file.metadata()?.len() == 0 {
-        return Ok(false);
-    }
-    file.seek(SeekFrom::End(-1))?;
-    let mut last = [0];
-    file.read_exact(&mut last)?;
-    Ok(last[0] != b'\n')
 }
 
 fn latest_branch(messages: Vec<Message>) -> Vec<Message> {
@@ -190,6 +158,7 @@ fn title(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{fs::OpenOptions, io::Write};
 
     fn say(store: &Store, session: Uuid, parent: Option<&Message>, role: Role, text: &str, time: u64) -> Message {
         let mut message = Message::new(parent.map(|p| p.id), role, text.into());

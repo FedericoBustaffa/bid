@@ -1,5 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { closeKnowledge, openKnowledge, refreshKnowledge } from "./knowledge";
 import { drawMath } from "./math";
 
 interface Summary { id: string; title: string; updated: number }
@@ -128,6 +129,7 @@ async function refreshSessions() {
 }
 
 async function open(id: string) {
+  closeKnowledge();
   const running = busy.get(id);
   if (running) {
     chat = running;
@@ -364,6 +366,7 @@ async function showReceived() {
   if (!chat.id && chat.live === null) chat.choice = preferred;
   drawChoice();
   await refreshSessions();
+  await refreshKnowledge();
   const open = chat;
   if (!open.id || open.live !== null) return;
   const messages = await invoke<Shown[]>("open_session", { session: open.id });
@@ -391,7 +394,8 @@ $("repo-form").onsubmit = (event) => {
 // Coming back to the window is when work from another device matters.
 window.addEventListener("focus", () => { if (Date.now() - lastSync > 60_000) syncNow(); });
 
-$("new").onclick = () => { chat = blank(); draw(); input.focus(); };
+$("knowledge-open").onclick = () => openKnowledge();
+$("new").onclick = () => { closeKnowledge(); chat = blank(); draw(); input.focus(); };
 $("composer").onsubmit = (event) => {
   event.preventDefault();
   if (chat.live !== null) {
