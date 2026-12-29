@@ -65,7 +65,7 @@ pub enum Event {
         sheet: Option<String>,
     },
     Assessed { concept: String, level: Level, by: Source, #[serde(default)] note: String },
-    Answered { concept: String, question: String, answer: String, verdict: Verdict, #[serde(default)] hints: u32, #[serde(default)] note: String },
+    Answered { concept: String, question: String, answer: String, verdict: Verdict, #[serde(default)] hints: u32, #[serde(default)] note: String, /** Asked in an exam. */ #[serde(default)] exam: bool },
     /// A question from an earlier session that isn't tied to one concept.
     Question { topic: String, question: String, result: String },
     Misconception { topic: String, misconception: Uuid, text: String, resolved: bool },
@@ -238,6 +238,8 @@ pub struct Concept {
     /// Estimated chance that it would be recalled now, from 0 to 1.
     pub chance: Option<f64>,
     pub checked: Option<u64>,
+    /// How many exam questions there were on it.
+    pub examined: u32,
     /// The evidence, oldest first.
     pub history: Vec<Moment>,
     #[serde(skip)]
@@ -298,6 +300,7 @@ pub fn state(entries: &[Entry], now: u64) -> Vec<Topic> {
             status: Status::New,
             chance: None,
             checked: None,
+            examined: 0,
             history: Vec::new(),
             memory: None,
             level: None,
@@ -346,7 +349,7 @@ pub fn state(entries: &[Entry], now: u64) -> Vec<Topic> {
                 let note = if note.is_empty() { String::new() } else { format!(" ({note})") };
                 c.history.push(Moment { time: *time, text: format!("{who}: {level}{note}"), session });
             }
-            Event::Answered { concept, question, answer, verdict, hints, note } => {
+            Event::Answered { concept, question, answer, verdict, hints, note, exam } => {
                 let Some((topic, at)) = place.get(concept.as_str()) else { continue };
                 let t = topics.get_mut(topic).unwrap();
                 t.last = t.last.max(*time);
@@ -357,6 +360,7 @@ pub fn state(entries: &[Entry], now: u64) -> Vec<Topic> {
                     Verdict::Wrong => Grade::Again,
                 };
                 c.remember(grade, *time);
+                c.examined += *exam as u32;
                 c.level = Some(match (verdict, c.level) {
                     (Verdict::Wrong, _) => Level::Shaky,
                     (Verdict::Correct, Some(Level::Shaky)) if *hints == 0 => Level::Known,
@@ -366,7 +370,7 @@ pub fn state(entries: &[Entry], now: u64) -> Vec<Topic> {
                 let verdict = format!("{verdict:?}").to_lowercase();
                 let hints = if *hints == 0 { String::new() } else { format!(", {hints} hints") };
                 let note = if note.is_empty() { String::new() } else { format!("\n\n{note}") };
-                c.history.push(Moment { time: *time, text: format!("**{question}**\n\n{answer}\n\n{verdict}{hints}{note}"), session });
+                c.history.push(Moment { time: *time, text: format!("**{question}**\n\n{answer}\n\n{verdict}{hints}{}{note}", if *exam { ", in an exam" } else { "" }), session });
             }
             Event::Question { topic, question, result } => {
                 if let Some(t) = topics.get_mut(topic.as_str()) {
@@ -529,7 +533,7 @@ mod tests {
         at(day, Event::Assessed { concept: "a".into(), level, by: Source::Import, note: String::new() })
     }
     fn answered(day: u64, verdict: Verdict, hints: u32) -> Entry {
-        at(day, Event::Answered { concept: "a".into(), question: "q".into(), answer: "x".into(), verdict, hints, note: String::new() })
+        at(day, Event::Answered { concept: "a".into(), question: "q".into(), answer: "x".into(), verdict, hints, note: String::new(), exam: false })
     }
     fn a_on(day: u64, events: Vec<Entry>) -> Concept {
         let mut all = setup();

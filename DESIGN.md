@@ -122,12 +122,20 @@ bid-data/
 - **Math:** parsed as math and rendered with KaTeX. No visible dollar signs.
 - **Visuals** (proposed): SVG, animations and interactive demos as code in one
   sandboxed panel. No generated video.
-- **Code:** a small Python editor in chat. A reference solution is run to produce
-  expected outputs, and all code runs in a sandbox (proposed).
-- **Course material** (built): in lessons and note reviews the tutor searches the PDFs of one folder,
-  chosen on each device, reads their text, and looks at pages as pictures for figures
+- **Code** (built): in lessons and exams the tutor can set an exercise, and a small Python
+  editor opens below its reply. The app runs the tutor's solution to get the expected
+  results, then counts the tests the student's code passes, some of them hidden. All code,
+  the tutor's too, runs under bubblewrap: no personal files, no network, limited time and
+  memory. Without bubblewrap nothing runs, so for now this works on Linux only.
+- **Course material** (built): in lessons, exams and note reviews the tutor searches the PDFs of one folder,
+  chosen on each device, or works from the files linked to the session with a fuzzy finder. It reads their text, and looks at pages as pictures for figures
   and formulas. The app only reads, and only inside that folder. Each reply shows the
   pages it read, and a click opens them. The text is taken once and cached on the device.
+- **Exams** (built): 3 concepts by default, chosen from the weak and never examined ones
+  first. The app allows one open question at a time, refuses repeated questions, counts a
+  right result without sound reasoning as wrong, and accepts code only when its tests pass.
+  The tutor's solutions are saved with the session, and synced, but not shown in the app.
+  What was recorded appears at the end.
 - **Note review** (built): you pick one note from the vault, whose folder is chosen on
   each device. Only that note is opened, again at each message so your edits are seen,
   and the app has no way to change it. Its text isn't saved in the session, but the
@@ -154,7 +162,7 @@ bid-data/
 2. Full sync, learner memory and map, with a one-time import of `Learning/`. (built
    2026-12-29)
 3. Teach mode and note review. (built 2026-12-29)
-4. Practice mode with the code editor and tests.
+4. Practice mode with the code editor and tests. (built 2026-12-29)
 5. Visual panel.
 6. Handwriting companion, after an early latency prototype.
 

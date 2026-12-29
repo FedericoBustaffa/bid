@@ -1,16 +1,17 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { closeKnowledge, onOpenSession, onStudy, openKnowledge, refreshKnowledge } from "./knowledge";
+import { exercisePanel, type Exercise } from "./exercise";
 import { MapView, type Topic } from "./map";
 import { drawMath } from "./math";
 
-interface Summary { id: string; title: string; updated: number; kind: "chat" | "lesson" | "review" }
-interface Note { path: string; name: string }
+interface Summary { id: string; title: string; updated: number; kind: "chat" | "lesson" | "review" | "exam" }
 type Place = "course" | "vault"
 interface PageRef { file: string; page: number }
 interface FolderState { folder: string; files: number; error: string | null }
+interface Progress { reached: number; total: number; finished: boolean }
 interface Recorded { html: string; entries: string[]; undone: boolean }
-interface Shown { role: "user" | "assistant"; html: string; provider: Provider | null; model: string | null; effort: string | null; cost: number | null; tokens: number | null; incomplete: string | null; lesson: string | null; note: string | null; records: Recorded[]; pages: PageRef[] }
+interface Shown { role: "user" | "assistant"; html: string; provider: Provider | null; model: string | null; effort: string | null; cost: number | null; tokens: number | null; incomplete: string | null; lesson: string | null; note: string | null; files: string[]; exam: Progress | null; exercise: Exercise | null; records: Recorded[]; pages: PageRef[] }
 type Provider = "openrouter" | "google";
 interface Choice { provider: Provider; model: string; effort?: string | null }
 interface Model { provider: Provider; id: string; name: string; price: [number, number] | null; efforts: string[]; default_effort: string | null; tools: boolean; vision: boolean }
@@ -29,11 +30,11 @@ const modelsDialog = $<HTMLDialogElement>("models");
 const settingsDialog = $<HTMLDialogElement>("settings");
 
 /** What a chat shows: its messages, the reply arriving now, and its last error. */
-interface Chat { id: string | null; messages: Shown[]; live: string | null; error: string | null; choice: Choice; /** In lessons, the topic's id or "". */ lesson: string | null; /** In reviews, the note's path. */ note: string | null }
+interface Chat { id: string | null; messages: Shown[]; live: string | null; error: string | null; choice: Choice; /** In lessons, the topic's id or "". */ lesson: string | null; /** In reviews, the note's path. */ note: string | null; /** Course files linked to the session. */ files: string[]; exam: boolean }
 
 /** What new chats start with: the last model picked. */
 let preferred: Choice = { provider: "openrouter", model: "" };
-const blank = (lesson: string | null = null, note: string | null = null): Chat => ({ id: null, messages: [], live: null, error: null, choice: preferred, lesson, note });
+const blank = (lesson: string | null = null, note: string | null = null, exam = false): Chat => ({ id: null, messages: [], live: null, error: null, choice: preferred, lesson, note, files: [], exam });
 let chat = blank();
 /** Chats with a reply on its way, which go on while another one is open. */
 const busy = new Map<string, Chat>();
@@ -73,12 +74,15 @@ function draw() {
     }),
   );
   if (chat.lesson !== null && !chat.messages.length) {
-    list.append(element("p", "welcome", "Say what you want to learn and why, and paste any course material you want to follow. What you show you know is recorded, and you can undo it."));
+    list.append(element("p", "welcome", "Say what you want to learn and why. With Files you can link the course files to follow, otherwise the tutor looks for them. What you show you know is recorded, and you can undo it."));
   }
   if (chat.note !== null && !chat.messages.length) {
     list.append(element("p", "welcome", `The tutor will read ${noteName(chat.note)} and point out errors, gaps and unclear passages, with hints rather than corrections. It reads the note again at each message, so you can edit it in Obsidian and ask again.`));
   }
-  input.placeholder = chat.lesson === null && chat.note === null ? "Ask something" : "Answer or ask something";
+  if (chat.exam && !chat.messages.length) {
+    list.append(element("p", "welcome", "Say what to be examined on, and link the course files if you want. An exam has 3 topics unless you ask otherwise: the tutor gives hints but no explanations until the end. You can ask for a coding exam, or for a mock exam without hints."));
+  }
+  input.placeholder = !needsTools(chat) ? "Ask something" : "Answer or ask something";
   if (chat.live !== null) {
     const node = element("article", "assistant");
     node.id = "live";
@@ -87,6 +91,10 @@ function draw() {
   } else if (chat.messages.at(-1)?.role === "user") {
     list.append(retryButton("Try again"));
   }
+  const exercise = chat.messages.at(-1)?.exercise;
+  if (exercise && chat.id) list.append(exercisePanel(exercise, chat.id, chat.live !== null, (code) => send(input.value.trim(), code)));
+  const progress = chat.messages.at(-1)?.exam;
+  $("progress").textContent = !progress?.total ? "" : progress.finished ? "Exam finished" : `Topic ${progress.reached} of ${progress.total}`;
   const cost = chat.messages.reduce((sum, m) => sum + (m.cost ?? 0), 0);
   const tokens = chat.messages.reduce((sum, m) => sum + (m.tokens ?? 0), 0);
   $("cost").textContent = [
@@ -95,6 +103,7 @@ function draw() {
   ].filter(Boolean).join(" + ");
   drawChoice();
   drawState();
+  drawLinked();
   drawLessonMap().catch(fail);
 }
 
@@ -209,7 +218,7 @@ const nearBottom = () => scroller.scrollHeight - scroller.scrollTop - scroller.c
 const toBottom = () => { scroller.scrollTop = scroller.scrollHeight; };
 
 function drawSessions(sessions: Summary[]) {
-  for (const [kind, id] of [["lesson", "lessons"], ["review", "reviews"], ["chat", "chats"]]) {
+  for (const [kind, id] of [["lesson", "lessons"], ["exam", "exams"], ["review", "reviews"], ["chat", "chats"]]) {
     const some = sessions.filter((s) => s.kind === kind);
     // A title over a single list would say nothing, if it's the chats.
     $(`${id}-title`).hidden = !some.length || (kind === "chat" && some.length === sessions.length);
@@ -245,6 +254,8 @@ async function open(id: string) {
       opened.choice = lastUsed(opened.messages) ?? opened.choice;
       opened.lesson = opened.messages.at(-1)?.lesson ?? null;
       opened.note = opened.messages.at(-1)?.note ?? null;
+      opened.exam = !!opened.messages.at(-1)?.exam;
+      opened.files = opened.messages.at(-1)?.files ?? [];
     } catch (e) {
       opened.error = String(e);
     }
@@ -255,11 +266,11 @@ async function open(id: string) {
   input.focus();
 }
 
-async function send(message: string | null) {
+async function send(message: string | null, code: string | null = null) {
   const target = chat;
   if (target.live !== null) return;
   if (needsTools(target) && currentModel()?.tools === false) {
-    return fail(`${currentModel()!.name} can't use the tools that lessons and reviews need. Choose another model.`);
+    return fail(`${currentModel()!.name} can't use the tools that lessons, exams and reviews need. Choose another model.`);
   }
   target.live = "";
   target.error = null;
@@ -284,7 +295,12 @@ async function send(message: string | null) {
   };
   let outcome: Outcome | null = null;
   try {
-    outcome = await invoke<Outcome>("send", { session: target.id, message, choice: target.choice, lesson: target.lesson, note: target.note, vision: currentModel()?.vision ?? false, updates });
+    outcome = await invoke<Outcome>("send", {
+      session: target.id,
+      choice: target.choice,
+      ask: { message, code, lesson: target.lesson, note: target.note, exam: target.exam, files: target.files, vision: currentModel()?.vision ?? false },
+      updates,
+    });
   } catch (e) {
     target.error = String(e);
   }
@@ -319,8 +335,8 @@ function setInput(text: string) {
 const isChosen = (m: Model) => m.id === chat.choice.model && m.provider === chat.choice.provider;
 
 /** To read course files, and in lessons to record what was learned. */
-const needsTools = (c: Chat) => c.lesson !== null || c.note !== null;
-const noteName = (path: string) => path.split("/").at(-1)!.replace(/\.md$/, "");
+const needsTools = (c: Chat) => c.lesson !== null || c.note !== null || c.exam;
+const noteName = (path: string) => path.split("/").at(-1)!.replace(/\.(md|pdf)$/i, "");
 const currentModel = () => models.get(chat.choice.provider)?.find(isChosen);
 
 /** A chat goes on with whatever wrote its last reply. */
@@ -512,51 +528,131 @@ $("repo-form").onsubmit = (event) => {
 window.addEventListener("focus", () => { if (Date.now() - lastSync > 60_000) syncNow(); });
 
 $("knowledge-open").onclick = () => openKnowledge();
-function begin(lesson: string | null, text = "", note: string | null = null) {
+function begin(lesson: string | null, text = "", note: string | null = null, exam = false) {
   closeKnowledge();
   $("lesson-map").hidden = true;
-  chat = blank(lesson, note);
+  chat = blank(lesson, note, exam);
   draw();
   if (text) setInput(text);
   input.focus();
 }
 $("new").onclick = () => begin(null);
 
-let notes: Note[] = [];
-function drawNotes() {
-  const words = $<HTMLInputElement>("note-search").value.toLowerCase().split(/\s+/);
-  const found = notes.filter((n) => words.every((w) => n.path.toLowerCase().includes(w))).slice(0, 200);
-  const items = found.map((n) => {
-    const item = document.createElement("li");
-    const button = element("button", "", n.name);
-    button.append(element("small", "", n.path.split("/").slice(0, -1).join("/")));
-    button.onclick = () => {
-      $<HTMLDialogElement>("notes").close();
-      begin(null, "Review this note.", n.path);
-    };
-    item.append(button);
-    return item;
-  });
-  $("note-list").replaceChildren(...(items.length ? items : [element("li", "hint", "No note found")]));
+const finder = $<HTMLDialogElement>("finder");
+interface Search {
+  place: Place;
+  about: string;
+  hint: string;
+  pick: (path: string) => void;
+  /** Set when several can be picked. */
+  picked?: (path: string) => boolean;
 }
-$("note-search").oninput = drawNotes;
-$("new-review").onclick = async () => {
-  $<HTMLInputElement>("note-search").value = "";
-  $("note-list").replaceChildren(element("li", "hint", "Loading…"));
-  $<HTMLDialogElement>("notes").showModal();
+let search: Search;
+/** Slower answers to earlier letters must not replace newer ones. */
+let asked = 0;
+
+async function drawFound() {
+  const now = ++asked;
+  const shown = search;
+  const message = (text: string) => $("finder-list").replaceChildren(element("li", "hint", text));
   try {
-    const found = await invoke<Note[] | null>("list_notes");
-    if (found) {
-      notes = found;
-      drawNotes();
-    } else {
-      $("note-list").replaceChildren(element("li", "hint", "Choose your notes folder in Settings first."));
-    }
+    const found = await invoke<string[] | null>("find_files", { place: shown.place, query: $<HTMLInputElement>("finder-search").value });
+    if (now !== asked) return;
+    if (!found) return message(`Choose your ${shown.place === "vault" ? "notes" : "course"} folder in Settings first.`);
+    if (!found.length) return message("Nothing found");
+    $("finder-list").replaceChildren(...found.map((path) => {
+      const item = document.createElement("li");
+      const button = element("button", "", noteName(path));
+      button.append(element("small", "", path.split("/").slice(0, -1).join("/")));
+      if (shown.picked) button.setAttribute("aria-pressed", String(shown.picked(path)));
+      button.onclick = () => {
+        shown.pick(path);
+        if (shown.picked) button.setAttribute("aria-pressed", String(shown.picked(path)));
+        else finder.close();
+      };
+      item.append(button);
+      return item;
+    }));
+    move(0);
   } catch (e) {
-    $("note-list").replaceChildren(element("li", "hint", String(e)));
+    if (now === asked) message(String(e));
   }
+}
+
+/** Moves the choice that Enter takes. */
+function move(by: number) {
+  const all = [...$("finder-list").querySelectorAll("button")];
+  const at = all.findIndex((b) => b.hasAttribute("data-current"));
+  const next = Math.max(0, Math.min(all.length - 1, at + by));
+  all.forEach((b, i) => b.toggleAttribute("data-current", i === next));
+  all[next]?.scrollIntoView({ block: "nearest" });
+}
+
+function openFinder(what: Search) {
+  search = what;
+  const field = $<HTMLInputElement>("finder-search");
+  field.value = "";
+  field.placeholder = field.ariaLabel = what.about;
+  $("finder-note").textContent = what.hint;
+  $("finder-foot").hidden = !what.picked;
+  $("finder-list").replaceChildren(element("li", "hint", "Loading…"));
+  finder.showModal();
+  field.focus();
+  drawFound();
+}
+
+$("finder-search").oninput = drawFound;
+$("finder-search").onkeydown = (event) => {
+  if (event.isComposing) return;
+  const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+  if (step) move(step);
+  else if (event.key === "Enter") $("finder-list").querySelector<HTMLButtonElement>("[data-current]")?.click();
+  else return;
+  event.preventDefault();
 };
+$("finder-done").onclick = () => finder.close();
+finder.onclose = () => input.focus();
+
+function linkFiles() {
+  const target = chat;
+  openFinder({
+    place: "course",
+    about: "Search course files",
+    hint: "The tutor works from the files you pick. Arrows and Enter pick, Esc closes.",
+    picked: (path) => target.files.includes(path),
+    pick: (path) => {
+      target.files = target.files.includes(path) ? target.files.filter((f) => f !== path) : [...target.files, path];
+      if (chat === target) drawLinked();
+    },
+  });
+}
+$("link-files").onclick = linkFiles;
+
+function drawLinked() {
+  const target = chat;
+  $("link-files").hidden = !needsTools(target);
+  $("linked").replaceChildren(...target.files.map((path) => {
+    const item = element("li", "", noteName(path));
+    item.title = path;
+    const remove = element("button", "", "×");
+    remove.ariaLabel = `Unlink ${noteName(path)}`;
+    remove.onclick = () => {
+      target.files = target.files.filter((f) => f !== path);
+      drawLinked();
+    };
+    item.append(remove);
+    return item;
+  }));
+}
+
+$("new-review").onclick = () => openFinder({
+  place: "vault",
+  about: "Search notes",
+  hint: "Only the note you choose is read and sent to the chat's provider. It is never changed.",
+  pick: (path) => begin(null, "Review this note.", path),
+});
 $("new-lesson").onclick = () => begin("");
+$("new-exam").onclick = () => begin(null, "", null, true);
 onStudy((topic, name) => begin(topic, `Let's continue with ${name}.`));
 onOpenSession(open);
 $("composer").onsubmit = (event) => {
@@ -607,6 +703,10 @@ $("lesson-map-open").onclick = () => drawLessonMap($("lesson-map").hidden === tr
 $("lesson-map-close").onclick = () => { drawLessonMap(false).catch(fail); input.focus(); };
 document.addEventListener("keydown", (event) => {
   if ($("chat").hidden || document.querySelector("dialog[open]")) return;
+  if (event.key.toLowerCase() === "p" && event.ctrlKey && !event.altKey && !event.shiftKey) {
+    event.preventDefault();
+    if (needsTools(chat)) linkFiles();
+  }
   if (event.key === "Escape" && !$("lesson-map").hidden) drawLessonMap(false).catch(fail);
   if (event.key.toLowerCase() === "m" && event.ctrlKey && !event.altKey && !event.shiftKey) {
     event.preventDefault();
@@ -614,7 +714,7 @@ document.addEventListener("keydown", (event) => {
   }
 });
 $("page-close").onclick = () => $<HTMLDialogElement>("page").close();
-for (const dialog of [modelsDialog, settingsDialog, $<HTMLDialogElement>("page"), $<HTMLDialogElement>("notes")]) {
+for (const dialog of [modelsDialog, settingsDialog, $<HTMLDialogElement>("page"), finder]) {
   dialog.onclick = (event) => { if (event.target === dialog) dialog.close(); };
 }
 document.addEventListener("click", (event) => {

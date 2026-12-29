@@ -4,7 +4,13 @@
 //! Each device writes only its own file. Every message names the one it follows,
 //! so files from several devices merge by themselves into a tree.
 
-use crate::{log, material::PageRef, provider::Provider};
+use crate::{
+    coding::{Attempt, Exercise, Workshop},
+    exam::Exam,
+    log,
+    material::PageRef,
+    provider::Provider,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -59,6 +65,18 @@ pub struct Message {
     /// Set in note reviews: the note's path in the vault.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// Course files the student linked to the session, as of this message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    /// Set in exams: how it stands after this message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exam: Option<Exam>,
+    /// The coding exercise this reply gives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exercise: Option<Exercise>,
+    /// How the code in this message did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<Attempt>,
     /// What this reply added to the learner memory.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub records: Vec<Recorded>,
@@ -79,7 +97,7 @@ pub struct Recorded {
 impl Message {
     pub fn new(parent: Option<Uuid>, role: Role, text: String) -> Self {
         let time = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-        Self { id: Uuid::now_v7(), parent, time, role, text, provider: None, model: None, effort: None, usage: None, incomplete: None, lesson: None, note: None, records: Vec::new(), concept: None, pages: Vec::new() }
+        Self { id: Uuid::now_v7(), parent, time, role, text, provider: None, model: None, effort: None, usage: None, incomplete: None, lesson: None, note: None, files: Vec::new(), exam: None, exercise: None, attempt: None, records: Vec::new(), concept: None, pages: Vec::new() }
     }
 
     /// Early replies didn't record the provider, but OpenRouter's ids have a slash.
@@ -88,6 +106,20 @@ impl Message {
         let guess = if model.contains('/') { Provider::OpenRouter } else { Provider::Google };
         Some((self.provider.unwrap_or(guess), model))
     }
+}
+
+/// The coding side of a session, from its messages.
+pub fn workshop(messages: &[Message]) -> Workshop {
+    let last = |test: fn(&Message) -> bool| messages.iter().rev().find(|m| test(m));
+    Workshop::new(last(|m| m.exercise.is_some()).and_then(|m| m.exercise.clone()), last(|m| m.attempt.is_some()).and_then(|m| m.attempt.clone()))
+}
+
+/// The exercise the student can work on now, if any.
+pub fn open_exercise(messages: &[Message]) -> Option<Exercise> {
+    let workshop = workshop(messages);
+    let done = workshop.solved();
+    let exam = messages.last().and_then(|m| m.exam.as_ref());
+    workshop.exercise.filter(|e| !done && exam.map_or(true, |exam| exam.waits_for(e.id)))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -105,6 +137,7 @@ pub enum Kind {
     Chat,
     Lesson,
     Review,
+    Exam,
 }
 
 #[derive(Debug, Serialize)]
@@ -149,6 +182,7 @@ impl Store {
             let (Some(first), Some(last)) = (messages.first(), messages.last()) else { continue };
             let (kind, name) = match &first.note {
                 Some(note) => (Kind::Review, crate::notes::name(note).to_string()),
+                None if first.exam.is_some() => (Kind::Exam, title(&first.text)),
                 None if first.lesson.is_some() => (Kind::Lesson, title(&first.text)),
                 None => (Kind::Chat, title(&first.text)),
             };

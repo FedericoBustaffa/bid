@@ -225,20 +225,33 @@ impl Lesson {
         out
     }
 
-    fn state(&self) -> Vec<Topic> {
+    pub(crate) fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+
+    /// A hard question went well. Enough of them make the concept known.
+    pub(crate) fn passed(&mut self, concept: &str) {
+        let known = self.state().iter().flat_map(|t| &t.concepts).any(|c| c.id == concept && c.status == Status::Solid);
+        if !known {
+            // Refused while there is too little evidence, which is fine.
+            let _ = self.assess(Assessment { concept: concept.into(), level: Level::Known, note: "Exam".into() });
+        }
+    }
+
+    pub(crate) fn state(&self) -> Vec<Topic> {
         // Another device's clock may be ahead.
         let latest = self.entries.iter().map(|e| e.time).max().unwrap_or(0);
         learner::state(&self.entries, learner::now().max(latest))
     }
 
-    fn add(&mut self, label: String, events: Vec<Event>) {
+    pub(crate) fn add(&mut self, label: String, events: Vec<Event>) {
         let new: Vec<Entry> = events.into_iter().map(|e| Entry { session: Some(self.session), ..Entry::new(e) }).collect();
         self.records.push(Recorded { label, entries: new.iter().map(|e| e.id).collect() });
         self.entries.extend(new);
     }
 
     /// The concept with this name, in this topic first.
-    fn find(&self, topics: &[Topic], name: &str) -> Result<(String, Concept), String> {
+    pub(crate) fn find(&self, topics: &[Topic], name: &str) -> Result<(String, Concept), String> {
         let wanted = slug(name);
         let mut all: Vec<(&Topic, &Concept)> = topics
             .iter()
@@ -368,7 +381,7 @@ impl Lesson {
         };
         self.add(
             format!("{}: {verdict}{help}", concept.name),
-            vec![Event::Answered { concept: concept.id, question: a.question, answer: a.answer, verdict: a.verdict, hints: a.hints, note: a.note }],
+            vec![Event::Answered { concept: concept.id, question: a.question, answer: a.answer, verdict: a.verdict, hints: a.hints, note: a.note, exam: false }],
         );
         Ok("Recorded.".into())
     }

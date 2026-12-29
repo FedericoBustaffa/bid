@@ -39,7 +39,7 @@ async fn a_real_lesson() {
         let mut lesson = Lesson::new(session, topic.clone(), concept.take(), entries.clone());
         let course = std::env::var("COURSE_DIR").ok();
         let folder = std::env::temp_dir().join("bid-lesson-test");
-        let mut reading = Reading::new(course.as_ref().map(|c| Material::open(c.as_ref(), folder).unwrap()), pages.clone());
+        let mut reading = Reading::new(course.as_ref().map(|c| Material::open(c.as_ref(), folder).unwrap()), linked(), pages.clone());
         let rules = format!(
             "{DEFAULT_TUTOR}\n\n{TEACH}\n\nToday is {}.\n\n{}\n\n{}\n\n{}",
             learner::day(learner::now()), learner::summary(&learner::state(&entries, learner::now())), lesson.context(), reading.context()
@@ -64,4 +64,9 @@ async fn a_real_lesson() {
     }
     println!("\n=== {}\ncost ${cost:.4}", Lesson::new(session, topic.clone(), None, entries).context());
     assert!(!topic.is_empty(), "no plan was saved");
+}
+
+/// `FILES`, separated by commas, as if the student had linked them.
+fn linked() -> Vec<String> {
+    std::env::var("FILES").unwrap_or_default().split(',').filter(|f| !f.is_empty()).map(Into::into).collect()
 }

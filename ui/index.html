@@ -8,12 +8,15 @@
   <body>
     <nav>
       <button id="new-lesson">New lesson</button>
+      <button id="new-exam">New exam</button>
       <button id="new-review">Review a note</button>
       <button id="new">New chat</button>
       <button id="knowledge-open">Knowledge</button>
       <div id="sessions">
         <h2 id="lessons-title">Lessons</h2>
         <ul id="lessons"></ul>
+        <h2 id="exams-title">Exams</h2>
+        <ul id="exams"></ul>
         <h2 id="reviews-title">Reviews</h2>
         <ul id="reviews"></ul>
         <h2 id="chats-title">Chats</h2>
@@ -26,16 +29,21 @@
       <header>
         <button id="model" title="Choose a model"></button>
         <select id="effort" title="How much the model thinks before replying" aria-label="Thinking level" hidden></select>
+        <span id="progress"></span>
         <span id="cost" title="Cost of this chat"></span>
         <button id="lesson-map-open" title="Show the map of this lesson (Ctrl+M)" aria-expanded="false" hidden>Map</button>
       </header>
+      <div id="stage">
       <div id="scroll"><div id="messages" aria-live="polite"></div></div>
       <section id="lesson-map" aria-label="Map of this lesson" hidden>
         <header><strong id="lesson-map-title"></strong><span id="lesson-map-note"></span><button id="lesson-map-close">Close</button></header>
         <div id="lesson-map-box"></div>
       </section>
+      </div>
       <p id="error" role="alert" hidden></p>
+      <ul id="linked" aria-label="Linked course files"></ul>
       <form id="composer">
+        <button type="button" id="link-files" title="Link course files (Ctrl+P)" hidden>Files</button>
         <textarea id="input" rows="1" placeholder="Ask something" aria-label="Message"></textarea>
         <button id="send">Send</button>
       </form>
@@ -74,10 +82,11 @@
 
     <dialog id="page"><p id="page-title"></p><div id="page-body"></div><div class="row"><button id="page-close">Close</button></div></dialog>
 
-    <dialog id="notes">
-      <input id="note-search" type="search" placeholder="Search notes" aria-label="Search notes" />
-      <ul id="note-list" class="choices"></ul>
-      <p class="hint">Only the note you choose is read and sent to the chat's provider. It is never changed.</p>
+    <dialog id="finder">
+      <input id="finder-search" type="search" autocomplete="off" spellcheck="false" />
+      <ul id="finder-list" class="choices"></ul>
+      <p id="finder-note" class="hint"></p>
+      <div id="finder-foot" class="row"><button id="finder-done" class="primary">Done</button></div>
     </dialog>
 
     <dialog id="models">

@@ -1,18 +1,20 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use bid_core::{
+    coding::{self, Exercise, Report, Workshop},
     config::{self, Place, Settings},
-    import,
+    exam::{Exam, Examiner, Progress},
+    finder, import,
     learner::{self, Entry, Event, Events, Level, Source, Topic},
     lesson::{self, Lesson},
     material::{Material, PageRef, Reading},
-    notes::{self, Note, Vault},
+    notes::{self, Vault},
     provider::{Client, Model, Provider, Tools},
     render::{is_safe_url, render, Mode},
-    session::{Message, Recorded, Role, Store, Summary},
+    session::{self, Message, Recorded, Role, Store, Summary},
     sync::Sync,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     fmt::Display,
@@ -82,6 +84,10 @@ struct Shown {
     incomplete: Option<String>,
     lesson: Option<String>,
     note: Option<String>,
+    files: Vec<String>,
+    exam: Option<Progress>,
+    /// The exercise to work on, only on the last message.
+    exercise: Option<coding::Shown>,
     records: Vec<ShownRecord>,
     pages: Vec<PageRef>,
 }
@@ -112,6 +118,10 @@ fn show(app: &App, messages: &[Message]) -> Result<Vec<Shown>, String> {
         true => learner::retracted(&app.events.load().map_err(text)?),
         false => HashSet::new(),
     };
+    let last = messages.last();
+    let exercise = session::open_exercise(messages);
+    // During an exam, what is recorded would say how it is going.
+    let secret = last.and_then(|m| m.exam.as_ref()).is_some_and(|e| !e.finished);
     let record = |r: &Recorded| ShownRecord {
         html: inline(&r.label),
         entries: r.entries.clone(),
@@ -130,7 +140,10 @@ fn show(app: &App, messages: &[Message]) -> Result<Vec<Shown>, String> {
             incomplete: m.incomplete.clone(),
             lesson: m.lesson.clone(),
             note: m.note.clone(),
-            records: m.records.iter().map(record).collect(),
+            files: m.files.clone(),
+            exam: m.exam.as_ref().map(Exam::progress),
+            exercise: exercise.as_ref().filter(|_| last.is_some_and(|l| l.id == m.id)).map(Exercise::shown),
+            records: if secret { Vec::new() } else { m.records.iter().map(record).collect() },
             pages: m.pages.clone(),
         })
         .collect())
@@ -383,10 +396,14 @@ async fn folder_state(app: State<'_, App>, place: Place) -> Result<FolderState, 
     })
 }
 
-/// The notes to choose from, or None when no vault is chosen.
+/// The course files or notes that match, best first, or None when no folder is chosen.
 #[tauri::command]
-async fn list_notes(app: State<'_, App>) -> Result<Option<Vec<Note>>, String> {
-    vault(&app)?.map(|v| v.list()).transpose()
+async fn find_files(app: State<'_, App>, place: Place, query: String) -> Result<Option<Vec<String>>, String> {
+    let all = match place {
+        Place::Course => material(&app)?.map(|m| m.files("")).transpose()?,
+        Place::Vault => vault(&app)?.map(|v| v.list()).transpose()?,
+    };
+    Ok(all.map(|paths| finder::find(&query, paths, 200)))
 }
 
 #[tauri::command]
@@ -476,20 +493,38 @@ fn stop(app: State<'_, App>, session: Uuid) {
     }
 }
 
-/// Sends a message, or asks again for the last reply when there is no text.
-/// `lesson` makes a new session a lesson, on the topic with that id if not empty.
-/// `note` makes it a review of that note, which is only read.
-/// `vision` is whether the model can look at pictures.
+/// Runs the student's code on the examples of the open exercise.
+#[tauri::command]
+async fn run_code(app: State<'_, App>, session: Uuid, code: String) -> Result<Report, String> {
+    let exercise = session::open_exercise(&app.store.load(session).map_err(text)?).ok_or("This exercise is closed.")?;
+    tauri::async_runtime::spawn_blocking(move || exercise.check(&code, false)).await.map_err(text)?
+}
+
+/// What to send, and what kind of session it is for when that is new.
+#[derive(Deserialize)]
+struct Ask {
+    /// None asks again for the last reply.
+    message: Option<String>,
+    /// The student's code for the open exercise.
+    code: Option<String>,
+    /// Makes it a lesson, on the topic with this id if not empty.
+    lesson: Option<String>,
+    /// Makes it a review of this note, which is only read.
+    note: Option<String>,
+    exam: bool,
+    /// The course files linked to the session.
+    files: Vec<String>,
+    /// Whether the model can look at pictures.
+    vision: bool,
+}
+
 #[tauri::command]
 async fn send(
     handle: AppHandle,
     app: State<'_, App>,
     session: Option<Uuid>,
-    message: Option<String>,
     choice: Settings,
-    lesson: Option<String>,
-    note: Option<String>,
-    vision: bool,
+    ask: Ask,
     updates: Channel<Update>,
 ) -> Result<Outcome, String> {
     let name = choice.provider.name();
@@ -505,7 +540,7 @@ async fn send(
         }
         running.insert(session, cancel.clone());
     }
-    let result = reply(&app, &key, choice, session, new, message, lesson, note, vision, &cancel, &updates).await;
+    let result = reply(&app, &key, choice, session, new, ask, &cancel, &updates).await;
     app.running.lock().unwrap().remove(&session);
     sync_now(handle);
     result
@@ -517,10 +552,7 @@ async fn reply(
     Settings { provider, model, effort }: Settings,
     session: Uuid,
     new: bool,
-    message: Option<String>,
-    lesson: Option<String>,
-    note: Option<String>,
-    vision: bool,
+    Ask { message, code, lesson, note, exam, files, vision }: Ask,
     cancel: &CancellationToken,
     updates: &Channel<Update>,
 ) -> Result<Outcome, String> {
@@ -533,12 +565,26 @@ async fn reply(
         Some(path) => Some(vault(app)?.ok_or("Choose your notes folder in Settings to go on with this review.")?.read(path)?),
         None => None,
     };
+    let exam = history.last().map_or_else(|| exam.then(Exam::default), |m| m.exam.clone());
+    let attempt = match code {
+        Some(code) => {
+            let exercise = session::open_exercise(&history).ok_or("This exercise is closed.")?;
+            let (attempt, code) = tauri::async_runtime::spawn_blocking(move || exercise.attempt(&code).map(|(a, _)| (a, code))).await.map_err(text)??;
+            Some((attempt, code))
+        }
+        None => None,
+    };
     let mut replaced: Vec<Uuid> = Vec::new();
     match message {
         Some(typed) => {
+            let show_score = !exam.as_ref().is_some_and(|e| e.mock);
+            let typed = attempt.as_ref().map_or(typed.clone(), |(attempt, code)| coding::message(&typed, code, attempt, show_score));
             let mut message = Message::new(history.last().map(|m| m.id), Role::User, typed);
+            message.attempt = attempt.map(|(attempt, _)| attempt);
+            message.exam = exam;
             message.lesson = history.last().map_or(lesson, |m| m.lesson.clone());
             message.note = note.clone();
+            message.files = files.clone();
             app.store.append(session, &message).map_err(text)?;
             history.push(message);
         }
@@ -551,12 +597,19 @@ async fn reply(
         None => {}
     }
     let Some(last) = history.last() else { return Err("There is nothing to reply to.".into()) };
-    let (last, topic) = (last.id, last.lesson.clone());
+    let (last, topic, exam) = (last.id, last.lesson.clone(), last.exam.clone());
+    let mut workshop = session::workshop(&history);
 
     let now = learner::now();
     let known = learner::summary(&learner::state(&entries, now));
+    let mut examiner = exam.map(|exam| {
+        let lesson = Lesson::new(session, exam.topic.clone(), None, entries.clone());
+        Examiner::new(exam, lesson, std::mem::take(&mut workshop))
+    });
     let mut lesson = topic.map(|topic| Lesson::new(session, topic, named(&history), entries));
-    if lesson.is_some() {
+    if examiner.is_some() {
+        rules = format!("{rules}\n\n{}", config::PRACTICE);
+    } else if lesson.is_some() {
         rules = format!("{rules}\n\n{}", config::TEACH);
     } else if note.is_some() {
         rules = format!("{rules}\n\n{}", config::REVIEW);
@@ -564,16 +617,21 @@ async fn reply(
     rules = format!("{rules}\n\nToday is {}.\n\n{known}", learner::day(now));
     let mut tools = Vec::new();
     let mut reading = Reading::default();
-    if lesson.is_some() || note.is_some() {
+    if lesson.is_some() || examiner.is_some() || note.is_some() {
         // A folder that has moved shouldn't stop the session; Settings shows what is wrong.
         let read_before = history.iter().flat_map(|m| m.pages.clone()).collect();
-        reading = Reading::new(material(app).unwrap_or(None), read_before);
+        reading = Reading::new(material(app).unwrap_or(None), files.clone(), read_before);
         tools = reading.tools(vision);
         rules = format!("{rules}\n\n{}", reading.context());
     }
     if let Some(lesson) = &lesson {
         tools.extend(lesson::tools());
-        rules = format!("{rules}\n\n{}", lesson.context());
+        tools.extend(Workshop::tools());
+        rules = format!("{rules}\n\n{}\n\n{}", lesson.context(), workshop.context());
+    }
+    if let Some(examiner) = &examiner {
+        tools.extend(Examiner::tools());
+        rules = format!("{rules}\n\n{}", examiner.context());
     }
     if let (Some(path), Some(text)) = (&note, &note_text) {
         rules = format!("{rules}\n\n{}", notes::context(path, text));
@@ -583,10 +641,15 @@ async fn reply(
     let mut drawn: Option<Instant> = None;
     let has_tools = !tools.is_empty();
     let list = tools.into();
-    let mut run = |name: &str, arguments: &str| match (reading.run(name, arguments), &mut lesson) {
-        (Some(result), _) => result,
-        (None, Some(lesson)) => lesson.run(name, arguments),
-        (None, None) => format!("There is no tool called {name}").into(),
+    let mut run = |name: &str, arguments: &str| {
+        if let Some(result) = reading.run(name, arguments) {
+            return result;
+        }
+        match (&mut examiner, &mut lesson) {
+            (Some(examiner), _) => examiner.run(name, arguments),
+            (None, Some(lesson)) => workshop.run(name, arguments).unwrap_or_else(|| lesson.run(name, arguments)),
+            (None, None) => format!("There is no tool called {name}").into(),
+        }
     };
     let tools = has_tools.then_some(Tools { list: &list, run: &mut run });
     let reply = app.clients[&provider]
@@ -612,11 +675,20 @@ async fn reply(
         message.records = lesson.records.clone();
         message.concept = lesson.concept.clone();
     }
+    if let Some(examiner) = &mut examiner {
+        message.exam = Some(examiner.state());
+        message.records = examiner.lesson.records.clone();
+        workshop = std::mem::take(&mut examiner.workshop);
+    }
+    if workshop.new {
+        message.exercise = workshop.exercise;
+    }
     message.note = note;
+    message.files = files;
     message.pages = reading.pages.clone();
     app.store.append(session, &message).map_err(|e| format!("The reply could not be saved: {e}"))?;
     take_back(app, replaced)?;
-    if let Some(lesson) = &lesson {
+    if let Some(lesson) = lesson.as_ref().or(examiner.as_ref().map(|e| &e.lesson)) {
         app.events.append(lesson.added(), learner::now()).map_err(|e| format!("The learner memory could not be saved: {e}"))?;
     }
     history.push(message);
@@ -651,8 +723,8 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            start, sync_now, set_repository, current_choice, sessions, open_session, models, set_choice, set_key, open_link, stop, send,
-            knowledge, sheet, correct, undo, import_learning, lesson_map, folder_state, set_folder, list_notes, page_picture
+            start, sync_now, set_repository, current_choice, sessions, open_session, models, set_choice, set_key, open_link, stop, send, run_code,
+            knowledge, sheet, correct, undo, import_learning, lesson_map, folder_state, set_folder, find_files, page_picture
         ])
         .run(tauri::generate_context!())
         .expect("the window could not be opened");

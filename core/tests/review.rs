@@ -37,7 +37,7 @@ async fn a_real_review() {
         println!("\n>>> {said}\n");
         history.push(Message::new(history.last().map(|m| m.id), Role::User, said.into()));
         let course = Material::open(var("COURSE_DIR").as_ref(), std::env::temp_dir().join("bid-lesson-test")).ok();
-        let mut reading = Reading::new(course, pages.clone());
+        let mut reading = Reading::new(course, linked(), pages.clone());
         let list = reading.tools(true).into();
         let rules = format!("{DEFAULT_TUTOR}\n\n{REVIEW}\n\n{}\n\n{}", reading.context(), notes::context("Notes/EliasGamma.md", note));
         let mut run = |name: &str, arguments: &str| {
@@ -53,4 +53,9 @@ async fn a_real_review() {
         history.push(Message::new(history.last().map(|m| m.id), Role::Assistant, reply.text));
     }
     println!("\ncost ${cost:.4}");
+}
+
+/// `FILES`, separated by commas, as if the student had linked them.
+fn linked() -> Vec<String> {
+    std::env::var("FILES").unwrap_or_default().split(',').filter(|f| !f.is_empty()).map(Into::into).collect()
 }

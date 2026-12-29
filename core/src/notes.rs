@@ -1,7 +1,6 @@
 //! The student's notes: Markdown files in their vault. Nothing here can change them.
 
 use crate::folder::Folder;
-use serde::Serialize;
 use std::{fs, io, path::Path};
 
 /// Longer notes are refused rather than cut without saying.
@@ -11,31 +10,24 @@ pub struct Vault {
     folder: Folder,
 }
 
-#[derive(Debug, PartialEq, Serialize)]
-pub struct Note {
-    /// Relative to the vault.
-    pub path: String,
-    pub name: String,
-}
-
 impl Vault {
     pub fn open(root: &Path) -> io::Result<Self> {
         Ok(Self { folder: Folder::open(root)? })
     }
 
     /// Every note, the last edited first. Only names and dates are looked at.
-    pub fn list(&self) -> Result<Vec<Note>, String> {
+    pub fn list(&self) -> Result<Vec<String>, String> {
         let mut all: Vec<_> = self
             .folder
             .files("", "md")?
             .into_iter()
             .map(|path| {
                 let edited = self.folder.inside(&path).ok().and_then(|p| fs::metadata(p).ok()?.modified().ok());
-                (edited, Note { name: name(&path).into(), path })
+                (edited, path)
             })
             .collect();
         all.sort_by(|(a, _), (b, _)| b.cmp(a));
-        Ok(all.into_iter().map(|(_, note)| note).collect())
+        Ok(all.into_iter().map(|(_, path)| path).collect())
     }
 
     /// The note as it is now.
@@ -83,8 +75,7 @@ mod tests {
         old.set_modified(SystemTime::now() - Duration::from_secs(60)).unwrap();
 
         let vault = Vault::open(&root).unwrap();
-        let names: Vec<_> = vault.list().unwrap().into_iter().map(|n| n.name).collect();
-        assert_eq!(names, ["New", "Old"]);
+        assert_eq!(vault.list().unwrap(), ["Notes/New.md", "Notes/Old.md"]);
         assert_eq!(vault.read("Notes/New.md").unwrap(), "new");
         fs::write(root.join("Notes/New.md"), "newer").unwrap();
         assert_eq!(vault.read("Notes/New.md").unwrap(), "newer");

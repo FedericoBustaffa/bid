@@ -15,6 +15,9 @@ pub const TEACH: &str = include_str!("teach.md");
 /// How to review a note, added to the tutor's rules.
 pub const REVIEW: &str = include_str!("review.md");
 
+/// How to run an exam, added to the tutor's rules.
+pub const PRACTICE: &str = include_str!("practice.md");
+
 /// What a new chat starts with: the last model picked.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
