@@ -1,6 +1,6 @@
 # Break It Down: design
 
-Companion to [proposal.md](proposal.md), written 2026-12-29. **Agreed** means we
+Written 2026-12-29. **Agreed** means we
 settled it in discussion. **Proposed** means it was suggested and not yet
 confirmed.
 
