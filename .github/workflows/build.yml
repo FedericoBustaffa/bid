@@ -44,10 +44,11 @@ jobs:
           wsl -u root --exec apt-get install -y bubblewrap python3 python3-numpy
       - run: npm ci
       - run: npm run build
-      - run: cargo test --workspace
-      - run: npm run tauri build -- ${{ fromJSON('{"linux":"--no-bundle", "windows":"", "mac":"--target universal-apple-darwin"}')[matrix.name] }}
+      - run: cargo test --workspace --no-fail-fast
+      - if: ${{ !cancelled() }}
+        run: npm run tauri build -- ${{ fromJSON('{"linux":"--no-bundle", "windows":"", "mac":"--target universal-apple-darwin"}')[matrix.name] }}
       # The window has to stay open, and a picture shows what it looks like.
-      - if: matrix.name == 'windows'
+      - if: ${{ !cancelled() && matrix.name == 'windows' }}
         shell: pwsh
         run: |
           $app = Start-Process target/release/bid.exe -PassThru

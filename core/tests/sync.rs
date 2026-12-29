@@ -166,7 +166,7 @@ async fn a_failed_connection_leaves_nothing_behind_and_can_be_retried() {
     let (root, url) = setup();
     let a = device(&root, "a");
     choose(&a, "m");
-    assert!(a.sync.connect("/nowhere/at/all.git").await.unwrap_err().contains("not found"));
+    assert!(a.sync.connect(root.path().join("nowhere.git").to_str().unwrap()).await.unwrap_err().contains("not found"));
     assert_eq!(a.sync.remote().await.unwrap(), None);
     for bad in ["--upload-pack=x", "ext::sh -c x", "bid-data"] {
         assert!(a.sync.connect(bad).await.is_err());
