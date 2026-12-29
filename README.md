@@ -2,6 +2,8 @@
 
 A study tutor for the desktop. See [DESIGN.md](DESIGN.md) for the plan.
 
+To try it, ask your coding agent to follow [AGENTS.md](AGENTS.md), or follow it yourself.
+
 ```sh
 npm install
 npm run tauri dev                  # run while developing

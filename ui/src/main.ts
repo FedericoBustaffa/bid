@@ -1023,6 +1023,7 @@ for (const [i, tab] of settingsTabs.entries()) {
 
 function openSettings() {
   settingsDialog.showModal();
+  settingsTabs.find((tab) => tab.tabIndex === 0)?.focus();
   listFonts().catch(fail);
   for (const place of Object.keys(places) as Place[]) {
     invoke<FolderState>("folder_state", { place }).then((s) => folderState(place, s), (e) => { $(`${place}-state`).textContent = String(e); });

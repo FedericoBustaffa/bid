@@ -31,9 +31,11 @@ jobs:
       - if: matrix.name == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y bubblewrap python3-numpy libwebkit2gtk-4.1-dev librsvg2-dev
-          # Ubuntu keeps programs from isolating themselves unless told otherwise.
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo apt-get install -y bubblewrap python3-numpy libwebkit2gtk-4.1-dev librsvg2-dev apparmor-profiles
+          # Ubuntu keeps programs from isolating themselves, unless a profile lets them.
+          sudo cp /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+          sysctl kernel.apparmor_restrict_unprivileged_userns
       - if: matrix.name == 'windows'
         run: |
           wsl --install -d Ubuntu-24.04 --no-launch
