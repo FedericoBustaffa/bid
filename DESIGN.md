@@ -112,8 +112,9 @@ bid-data/
 - **Attachments.** Images and PDFs would make the repo grow quickly. Proposed:
   sync the text, the transcription of handwriting and the path of each course
   file, not the files themselves.
-- **Deleting.** A deleted chat stays in git history unless the history is
-  rewritten.
+- **Deleting** (built). Each device replaces its own part of the chat with a mark, so a
+  deleted chat can't come back or conflict. What was learned in it stays. A deleted chat
+  stays in git history unless the history is rewritten.
 - **No encryption** (agreed). GitHub can read the private repo, and that is
   accepted.
 

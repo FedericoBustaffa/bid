@@ -2,7 +2,8 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { closeKnowledge, onOpenSession, onStudy, openKnowledge, refreshKnowledge } from "./knowledge";
 import { exercisePanel, type Exercise } from "./exercise";
-import { drawPairing, drawPapers, keptChat, notReady, startHandwriting, type Paper, type Usage } from "./handwriting";
+import { drawPairing, drawPapers, forgetChat, keptChat, notReady, startHandwriting, type Paper, type Usage } from "./handwriting";
+import { listFonts, startLook } from "./look";
 import { MapView, type Topic } from "./map";
 import { drawMath } from "./math";
 import { closeVisual, showVisual, tryOut, visualShown, type Visual } from "./visual";
@@ -254,11 +255,67 @@ function drawSessions(sessions: Summary[]) {
 function sessionItem(s: Summary) {
   const item = document.createElement("li");
   item.dataset.id = s.id;
-  const button = element("button", "", s.title);
+  const button = element("button", "open", s.title);
   button.title = s.title;
   button.onclick = () => open(s.id);
-  item.append(button);
+  const more = element("button", "more", "⋯");
+  more.title = "Rename or delete";
+  more.setAttribute("aria-label", `Rename or delete ${s.title}`);
+  more.onclick = () => manage(s);
+  item.oncontextmenu = (event) => { event.preventDefault(); manage(s); };
+  item.append(button, more);
   return item;
+}
+
+const manageDialog = $<HTMLDialogElement>("manage");
+const DELETE = "Delete…";
+let managed: Summary | null = null;
+
+function manage(s: Summary) {
+  managed = s;
+  $<HTMLInputElement>("manage-name").value = s.title;
+  $("manage-note").textContent = "";
+  $("manage-delete").textContent = DELETE;
+  manageDialog.showModal();
+  $<HTMLInputElement>("manage-name").select();
+}
+
+$<HTMLFormElement>("manage-form").onsubmit = async (event) => {
+  event.preventDefault();
+  try {
+    await invoke("rename_session", { session: managed!.id, title: $<HTMLInputElement>("manage-name").value });
+    manageDialog.close();
+    await refreshSessions();
+  } catch (e) {
+    $("manage-note").textContent = String(e);
+  }
+};
+
+$("manage-delete").onclick = async () => {
+  const { id } = managed!;
+  if ($("manage-delete").textContent === DELETE) {
+    $("manage-delete").textContent = "Delete for good";
+    $("manage-note").textContent = "The chat disappears from all your devices and can't be brought back in the app. What you learned in it stays in Knowledge. If you sync, old copies remain in the repository's git history.";
+    return;
+  }
+  try {
+    await invoke("delete_session", { session: id });
+    forget(id);
+    manageDialog.close();
+    await refreshSessions();
+  } catch (e) {
+    $("manage-note").textContent = String(e);
+  }
+};
+$("manage-close").onclick = () => manageDialog.close();
+
+/** Clears what the window still has of a deleted chat. */
+function forget(id: string) {
+  forgetChat(id);
+  if (chat.id !== id) return;
+  closeVisual();
+  chat = blank();
+  draw();
 }
 
 async function refreshSessions() {
@@ -376,7 +433,7 @@ function fail(e: unknown) {
 function setInput(text: string) {
   input.value = text;
   input.style.height = "auto";
-  input.style.height = `${input.scrollHeight}px`;
+  input.style.height = `${input.scrollHeight + input.offsetHeight - input.clientHeight}px`; // with its border
 }
 
 const isChosen = (m: Model) => m.id === chat.choice.model && m.provider === chat.choice.provider;
@@ -548,6 +605,10 @@ async function showReceived() {
   drawChoice();
   await refreshSessions();
   await refreshKnowledge();
+  if (chat.id && chat.live === null && !document.querySelector(`#sessions li[data-id="${chat.id}"]`)) {
+    forget(chat.id); // deleted on another device
+    return fail("This chat was deleted on another device.");
+  }
   const open = chat;
   if (!open.id || open.live !== null) return;
   const messages = await invoke<Shown[]>("open_session", { session: open.id });
@@ -745,6 +806,7 @@ for (const place of Object.keys(places) as Place[]) {
 }
 $("settings-open").onclick = () => {
   settingsDialog.showModal();
+  listFonts().catch(fail);
   for (const place of Object.keys(places) as Place[]) {
     invoke<FolderState>("folder_state", { place }).then((s) => folderState(place, s), (e) => { $(`${place}-state`).textContent = String(e); });
   }
@@ -765,7 +827,7 @@ document.addEventListener("keydown", (event) => {
   }
 });
 $("page-close").onclick = () => $<HTMLDialogElement>("page").close();
-for (const dialog of [modelsDialog, settingsDialog, $<HTMLDialogElement>("page"), finder]) {
+for (const dialog of [modelsDialog, settingsDialog, manageDialog, $<HTMLDialogElement>("page"), finder]) {
   dialog.onclick = (event) => { if (event.target === dialog) dialog.close(); };
 }
 document.addEventListener("click", (event) => {
@@ -776,6 +838,7 @@ document.addEventListener("click", (event) => {
   if (url) invoke("open_link", { url }).catch(fail);
 });
 
+startLook(() => setInput(input.value));
 try {
   await startHandwriting<Chat>({
     current: () => chat,
@@ -786,7 +849,7 @@ try {
       draw();
       toBottom();
     },
-    title: (other) => document.querySelector(`#sessions li[data-id="${other.id}"] button`)?.textContent ?? "a new chat",
+    title: (other) => document.querySelector(`#sessions li[data-id="${other.id}"] .open`)?.textContent ?? "a new chat",
     settled(other) {
       if (!other.error?.startsWith("A handwritten page")) return;
       other.error = null;

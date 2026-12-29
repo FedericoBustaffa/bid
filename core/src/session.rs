@@ -103,8 +103,7 @@ pub struct Recorded {
 
 impl Message {
     pub fn new(parent: Option<Uuid>, role: Role, text: String) -> Self {
-        let time = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-        Self { id: Uuid::now_v7(), parent, time, role, text, provider: None, model: None, effort: None, usage: None, incomplete: None, lesson: None, note: None, files: Vec::new(), exam: None, exercise: None, attempt: None, pictures: Vec::new(), visuals: Vec::new(), records: Vec::new(), concept: None, pages: Vec::new() }
+        Self { id: Uuid::now_v7(), parent, time: now(), role, text, provider: None, model: None, effort: None, usage: None, incomplete: None, lesson: None, note: None, files: Vec::new(), exam: None, exercise: None, attempt: None, pictures: Vec::new(), visuals: Vec::new(), records: Vec::new(), concept: None, pages: Vec::new() }
     }
 
     /// Early replies didn't record the provider, but OpenRouter's ids have a slash.
@@ -133,6 +132,9 @@ pub fn open_exercise(messages: &[Message]) -> Option<Exercise> {
 #[serde(tag = "type", rename_all = "lowercase")]
 enum Record {
     Message(Message),
+    Renamed { title: String, time: u64 },
+    /// The chat is gone on every device. It takes the place of what was in the file.
+    Deleted,
     /// Written by a newer version of the app.
     #[serde(other)]
     Unknown,
@@ -166,26 +168,71 @@ impl Store {
     }
 
     pub fn append(&self, session: Uuid, message: &Message) -> io::Result<()> {
-        let file = self.root.join(session.to_string()).join(format!("{}.jsonl", self.device));
-        log::append(&file, [&Record::Message(message.clone())])
+        self.add(session, Record::Message(message.clone()))
+    }
+
+    pub fn rename(&self, session: Uuid, title: &str) -> io::Result<()> {
+        self.add(session, Record::Renamed { title: self::title(title), time: now() })
+    }
+
+    /// Removes what this device wrote and leaves a mark. The other devices do the same when
+    /// they see it: each writes only its own file, so this never conflicts when syncing.
+    pub fn delete(&self, session: Uuid) -> io::Result<()> {
+        let mut mark = serde_json::to_vec(&Record::Deleted)?;
+        mark.push(b'\n');
+        crate::config::write(&self.file(session), &mark)
+    }
+
+    /// Clears this device's part of the chats deleted on others.
+    pub fn clear_deleted(&self) -> io::Result<()> {
+        for id in self.ids()? {
+            let file = self.file(id);
+            // The mark alone is shorter than any message.
+            if fs::metadata(&file).is_ok_and(|m| m.len() > 64) && self.read(id)?.deleted {
+                self.delete(id)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn file(&self, session: Uuid) -> PathBuf {
+        self.root.join(session.to_string()).join(format!("{}.jsonl", self.device))
+    }
+
+    fn add(&self, session: Uuid, record: Record) -> io::Result<()> {
+        if self.root.join(session.to_string()).exists() && self.read(session)?.deleted {
+            return Err(gone());
+        }
+        log::append(&self.file(session), [&record])
     }
 
     /// The conversation that ends at the most recent message.
     pub fn load(&self, session: Uuid) -> io::Result<Vec<Message>> {
-        Ok(latest_branch(self.read_all(&self.root.join(session.to_string()))?))
+        let found = self.read(session)?;
+        if found.deleted { Err(gone()) } else { Ok(latest_branch(found.messages)) }
     }
 
-    pub fn list(&self) -> io::Result<Vec<Summary>> {
+    fn ids(&self) -> io::Result<Vec<Uuid>> {
         let entries = match fs::read_dir(&self.root) {
             Ok(entries) => entries,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(e),
         };
-        let mut out = Vec::new();
+        let mut ids = Vec::new();
         for entry in entries {
-            let entry = entry?;
-            let Some(id) = entry.file_name().to_str().and_then(|n| Uuid::parse_str(n).ok()) else { continue };
-            let messages = latest_branch(self.read_all(&entry.path())?);
+            ids.extend(entry?.file_name().to_str().and_then(|n| Uuid::parse_str(n).ok()));
+        }
+        Ok(ids)
+    }
+
+    pub fn list(&self) -> io::Result<Vec<Summary>> {
+        let mut out = Vec::new();
+        for id in self.ids()? {
+            let found = self.read(id)?;
+            if found.deleted {
+                continue;
+            }
+            let messages = latest_branch(found.messages);
             let (Some(first), Some(last)) = (messages.first(), messages.last()) else { continue };
             let (kind, name) = match &first.note {
                 Some(note) => (Kind::Review, crate::notes::name(note).to_string()),
@@ -193,21 +240,41 @@ impl Store {
                 None if first.lesson.is_some() => (Kind::Lesson, title(&first.text)),
                 None => (Kind::Chat, title(&first.text)),
             };
-            out.push(Summary { id, title: name, updated: last.time, kind });
+            out.push(Summary { id, title: found.title.unwrap_or(name), updated: last.time, kind });
         }
         out.sort_by_key(|s| std::cmp::Reverse(s.updated));
         Ok(out)
     }
 
-    fn read_all(&self, dir: &Path) -> io::Result<Vec<Message>> {
-        Ok(log::read_folder(dir)?
-            .into_iter()
-            .filter_map(|record| match record {
-                Record::Message(message) => Some(message),
-                Record::Unknown => None,
-            })
-            .collect())
+    fn read(&self, session: Uuid) -> io::Result<Found> {
+        let mut found = Found::default();
+        let mut named = 0;
+        for record in log::read_folder(&self.root.join(session.to_string()))? {
+            match record {
+                Record::Message(message) => found.messages.push(message),
+                Record::Renamed { title, time } if time >= named => (found.title, named) = (Some(title), time),
+                Record::Deleted => found.deleted = true,
+                Record::Renamed { .. } | Record::Unknown => {}
+            }
+        }
+        Ok(found)
     }
+}
+
+/// All that the devices wrote about a session.
+#[derive(Default)]
+struct Found {
+    messages: Vec<Message>,
+    title: Option<String>,
+    deleted: bool,
+}
+
+fn gone() -> io::Error {
+    io::Error::new(io::ErrorKind::NotFound, "This chat was deleted.")
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
 fn latest_branch(messages: Vec<Message>) -> Vec<Message> {
@@ -267,7 +334,7 @@ mod tests {
         say(&a, id, Some(&one), Role::User, "from a", 5);
         say(&b, id, Some(&one), Role::User, "from b", 4);
         assert_eq!(texts(&a, id), ["one", "from a"]);
-        assert_eq!(a.read_all(&dir.path().join("sessions").join(id.to_string())).unwrap().len(), 3);
+        assert_eq!(a.read(id).unwrap().messages.len(), 3);
     }
 
     #[test]
@@ -289,7 +356,7 @@ mod tests {
         let id = Uuid::now_v7();
         say(&store, id, None, Role::User, "one", 1);
         let path = dir.path().join("sessions").join(id.to_string()).join("b.jsonl");
-        fs::write(path, "{\"type\":\"rename\",\"title\":\"x\"}\n").unwrap();
+        fs::write(path, "{\"type\":\"later\",\"title\":\"x\"}\n").unwrap();
         assert_eq!(texts(&store, id), ["one"]);
     }
 
@@ -303,6 +370,40 @@ mod tests {
         new.provider = Some(Provider::Google);
         assert_eq!(new.written_with(), Some((Provider::Google, "a/b")));
         assert!(serde_json::to_string(&new).unwrap().contains(r#""provider":"google""#));
+    }
+
+    #[test]
+    fn the_last_name_given_wins() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (Store::new(dir.path(), "a".into()), Store::new(dir.path(), "b".into()));
+        let id = Uuid::now_v7();
+        say(&a, id, None, Role::User, "one", 1);
+        b.rename(id, "From b").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        a.rename(id, " From a \n").unwrap();
+        assert_eq!(b.list().unwrap()[0].title, "From a");
+        assert_eq!(texts(&b, id), ["one"]);
+    }
+
+    #[test]
+    fn a_deleted_chat_stays_deleted_everywhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (Store::new(dir.path(), "a".into()), Store::new(dir.path(), "b".into()));
+        let (id, other) = (Uuid::now_v7(), Uuid::now_v7());
+        let one = say(&a, id, None, Role::User, "SECRET from a", 1);
+        say(&b, id, Some(&one), Role::User, "SECRET from b", 2);
+        say(&a, other, None, Role::User, "kept", 3);
+        a.delete(id).unwrap();
+        for store in [&a, &b] {
+            assert_eq!(store.list().unwrap().len(), 1);
+            assert!(store.load(id).unwrap_err().to_string().contains("deleted"));
+            assert!(store.append(id, &one).is_err(), "it can't come back");
+        }
+        let written = |device: &str| fs::read_to_string(dir.path().join(format!("sessions/{id}/{device}.jsonl"))).unwrap();
+        assert!(!written("a").contains("SECRET") && written("b").contains("SECRET"), "each clears its own");
+        b.clear_deleted().unwrap();
+        assert!(!written("b").contains("SECRET"));
+        assert_eq!(texts(&b, other), ["kept"]);
     }
 
     #[test]

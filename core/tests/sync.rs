@@ -192,3 +192,31 @@ async fn an_unreachable_repository_loses_nothing() {
     b.sync.connect(&url).await.unwrap();
     assert_eq!(texts(&b, chat), ["offline"]);
 }
+
+#[tokio::test]
+async fn a_chat_deleted_while_the_other_device_writes_in_it() {
+    let (root, url) = setup();
+    let (a, b) = (device(&root, "a"), device(&root, "b"));
+    let chat = Uuid::now_v7();
+    say(&a, chat, "SECRET one");
+    a.sync.connect(&url).await.unwrap();
+    b.sync.connect(&url).await.unwrap();
+    say(&b, chat, "SECRET two");
+    b.sync.sync().await.unwrap();
+    a.sync.sync().await.unwrap();
+    a.store.delete(chat).unwrap();
+    say(&b, chat, "SECRET three"); // offline, not knowing
+    for _ in 0..2 {
+        for d in [&a, &b] {
+            d.sync.sync().await.unwrap();
+            d.store.clear_deleted().unwrap();
+        }
+    }
+    a.sync.sync().await.unwrap();
+    for d in [&a, &b] {
+        assert!(d.store.list().unwrap().is_empty());
+        for name in ["a", "b"] {
+            assert!(!fs::read_to_string(d.data.join(format!("sessions/{chat}/{name}.jsonl"))).unwrap().contains("SECRET"));
+        }
+    }
+}

@@ -8,6 +8,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 bid-core = { path = "../core" }
+fontdb = "0.23"
 keyring = { version = "3", features = ["sync-secret-service", "crypto-rust", "apple-native", "windows-native"] }
 serde = { version = "1", features = ["derive"] }
 tauri = { version = "2", features = [] }

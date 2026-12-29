@@ -2,18 +2,20 @@
 
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { parse, type Node } from "acorn";
+import { size, textFont } from "./look";
 
 export interface Visual { id: string; title: string; code: string }
 interface Trial { errors: string[]; flaws: string[] }
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
-/** The app's colors in light and dark, as in style.css, under the names the tutor knows. */
+/** Colors in light and dark, under the names the tutor knows. They match style.css, except the
+ *  accent: the app's green would look the same as "good" in a figure. */
 const colors = {
-  bg: ["#ffffff", "#1b1c1e"],
-  text: ["#1d1e20", "#e4e4e2"],
-  muted: ["#66686c", "#9b9da2"],
-  line: ["#dcdcd8", "#3a3b3f"],
+  bg: ["#ffffff", "#242424"],
+  text: ["#1e1e1e", "#e5e5e5"],
+  muted: ["#666666", "#a0a0a0"],
+  line: ["#dadada", "#3d3d3d"],
   accent: ["#24557a", "#8bbce0"],
   good: ["#15803d", "#4ade80"],
   warn: ["#c2410c", "#fb923c"],
@@ -147,7 +149,7 @@ function page(code: string, trial: boolean) {
   const dark = matchMedia("(prefers-color-scheme: dark)").matches;
   const style = `:root { color-scheme: ${dark ? "dark" : "light"}; ${palette(dark).map(([name, value]) => `--${name}: ${value};`).join(" ")} }
     * { box-sizing: border-box; }
-    body { margin: 12px; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, sans-serif; accent-color: var(--accent); }
+    body { margin: 12px; background: var(--bg); color: var(--text); font: ${Math.round(size() * 15 / 16)}px/1.5 ${textFont()}, system-ui, sans-serif; accent-color: ${dark ? "#7fc894" : "#276b3d"}; }
     svg { display: block; max-width: 100%; height: auto; margin: 0 auto; } svg text { font-family: inherit; }
     canvas { display: block; max-width: 100%; margin: 0 auto; }
     button, select, input { font: inherit; color: inherit; }

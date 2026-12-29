@@ -20,7 +20,7 @@ use bid_core::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     fmt::Display,
     path::{Path, PathBuf},
     sync::{mpsc, Mutex},
@@ -251,6 +251,10 @@ fn sync_now(handle: AppHandle) {
         let _ = handle.emit("sync", SyncState { running: true, ..Default::default() });
         let result = app.sync.sync().await;
         let received = matches!(result, Ok(true));
+        // Chats deleted on another device. The next sync sends it.
+        if received {
+            let _ = app.store.clear_deleted();
+        }
         let error = result.err().or_else(|| if received { reload_settings(&app).err() } else { None });
         let _ = handle.emit("sync", SyncState { running: false, error, received });
     });
@@ -282,6 +286,58 @@ fn current_choice(app: State<'_, App>) -> Settings {
 #[tauri::command]
 async fn sessions(app: State<'_, App>) -> Result<Vec<Summary>, String> {
     app.store.list().map_err(text)
+}
+
+#[tauri::command]
+async fn rename_session(handle: AppHandle, app: State<'_, App>, session: Uuid, title: String) -> Result<(), String> {
+    if title.trim().is_empty() {
+        return Err("Write a name.".into());
+    }
+    app.store.rename(session, &title).map_err(text)?;
+    sync_now(handle);
+    Ok(())
+}
+
+/// Deletes a chat on every device. What was learned in it stays.
+#[tauri::command]
+async fn delete_session(handle: AppHandle, app: State<'_, App>, session: Uuid) -> Result<(), String> {
+    if app.running.lock().unwrap().contains_key(&session) {
+        return Err("A reply is still on its way in this chat. Stop it first.".into());
+    }
+    app.store.delete(session).map_err(text)?;
+    sync_now(handle);
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct Fonts {
+    text: Vec<String>,
+    code: Vec<String>,
+}
+
+/// The fonts installed on this device, without the many made for one script or for symbols.
+#[tauri::command]
+async fn fonts() -> Result<Fonts, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let mut all = fontdb::Database::new();
+        all.load_system_fonts();
+        let (mut text, mut code) = (BTreeSet::new(), BTreeSet::new());
+        for face in all.faces() {
+            let Some((name, _)) = face.families.first() else { continue };
+            let one_script = name.starts_with("Noto ") && !["Noto Sans", "Noto Serif", "Noto Sans Mono", "Noto Sans Display", "Noto Serif Display"].contains(&name.as_str());
+            let symbols = ["Emoji", "Symbol", "Dingbats", "D050000L", "Awesome", "Icons"].iter().any(|word| name.contains(word));
+            if one_script || symbols || name.starts_with('.') {
+                continue;
+            }
+            if face.monospaced {
+                code.insert(name.clone());
+            }
+            text.insert(name.clone());
+        }
+        Fonts { text: text.into_iter().collect(), code: code.into_iter().collect() }
+    })
+    .await
+    .map_err(text)
 }
 
 #[tauri::command]
@@ -851,7 +907,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            start, sync_now, set_repository, current_choice, sessions, open_session, models, set_choice, set_key, open_link, stop, send, run_code, visual_tried, save_visual, networks, pair, unpair, read_handwriting, preview,
+            start, sync_now, set_repository, current_choice, sessions, open_session, rename_session, delete_session, fonts, models, set_choice, set_key, open_link, stop, send, run_code, visual_tried, save_visual, networks, pair, unpair, read_handwriting, preview,
             knowledge, sheet, correct, undo, import_learning, lesson_map, folder_state, set_folder, find_files, page_picture
         ])
         .run(tauri::generate_context!())

@@ -46,6 +46,15 @@ export function keptChat(id: string) {
   return [...kept].find((chat) => chat.id === id);
 }
 
+/** Its pages go with it, and so does the pairing. */
+export function forgetChat(id: string) {
+  if (paired?.id === id) {
+    invoke("unpair");
+    end();
+  }
+  for (const chat of kept) if (chat.id === id) kept.delete(chat);
+}
+
 function element(tag: string, className: string, text = "") {
   const node = document.createElement(tag);
   node.className = className;

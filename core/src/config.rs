@@ -123,7 +123,7 @@ fn write_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
 }
 
 /// Replaces a file in one step, so a crash can't leave half of it.
-fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     fs::create_dir_all(path.parent().expect("config files have a folder"))?;
     let temp = path.with_extension("tmp");
     fs::write(&temp, bytes)?;
