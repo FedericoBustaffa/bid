@@ -25,6 +25,8 @@
   #write-tools button[aria-pressed=true] { background: #3a3a3a; box-shadow: inset 0 -3px var(--accent); }
   #write-tools .go { background: var(--accent); }
   #write-tools .space { flex: 1; }
+  /* Upright there is only room for the icons. Send keeps its name. */
+  @media (max-width: 1060px) { #write-tools button:not(.go) { font-size: 0; gap: 0; padding: 12px; } #write-tools button:not(.go) svg { width: 22px; height: 22px; } }
   main { flex: 1; min-height: 0; position: relative; animation: appear .25s ease-out; }
   main canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
 
@@ -94,6 +96,8 @@
   <button id="redo"><svg viewBox="0 0 24 24"><path d="m15 14 5-5-5-5M20 9H10a6 6 0 0 0 0 12h3"/></svg>Redo</button>
   <button id="whole"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>Fit</button>
   <button id="clear"><svg viewBox="0 0 24 24"><path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8zM14 3v5h5M12 12v6M9 15h6"/></svg>New page</button>
+  <button id="grid" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M4 4h16v16H4zM4 9.3h16M4 14.7h16M9.3 4v16M14.7 4v16"/></svg>Grid</button>
+  <button id="dark" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></svg>Dark</button>
   <span class="space"></span>
   <button class="swap"><svg viewBox="0 0 24 24"><path d="M4 7h3l2-3h6l2 3h3a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1z"/><circle cx="12" cy="13" r="4"/></svg>Photo</button>
   <button id="send" class="go"><svg viewBox="0 0 24 24"><path d="M4 12 20 4l-5 16-3.5-6.5z"/></svg>Send</button>
@@ -126,7 +130,10 @@
 <script>
 const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const $ = (id) => document.getElementById(id);
-const room = document.querySelector("main"), INK = "#111", WIDTH = 0.0022, TALL = 297 / 210;
+const room = document.querySelector("main"), WIDTH = 0.0022, TALL = 297 / 210;
+// The strokes have no colour of their own, so what is written follows the board.
+const LIGHT = { page: "#fff", ink: "#111", grid: "#d2d2d2", around: "#161616" }, DARK = { page: "#000", ink: "#fff", grid: "#3c3c3c", around: "#1f1f1f" };
+let board = localStorage.board === "dark" ? DARK : LIGHT, grid = localStorage.grid !== "off";
 let erasing = false, strokes = [], stroke = null, active = null;
 let canvas, ink, box;
 // Where the page is, in screen pixels from the canvas corner. `width` is the zoom.
@@ -163,26 +170,34 @@ function hold() {
   view.y = keep(view.y, view.width * TALL, box.height);
 }
 
-function segment(to, from, point, v) {
+function segment(to, from, point, v, color) {
   to.lineCap = "round";
-  to.strokeStyle = INK;
+  to.strokeStyle = color;
   to.lineWidth = WIDTH * v.width * (0.5 + point[2]);
   to.beginPath();
   to.moveTo(v.x + from[0] * v.width, v.y + from[1] * v.width);
   to.lineTo(v.x + point[0] * v.width, v.y + point[1] * v.width);
   to.stroke();
 }
-function drawAll(to, v) {
-  for (const s of strokes) s.forEach((p, i) => segment(to, s[Math.max(0, i - 1)], p, v));
+function drawAll(to, v, color) {
+  for (const s of strokes) s.forEach((p, i) => segment(to, s[Math.max(0, i - 1)], p, v, color));
+}
+/** Squares of 1 cm, with the page as an A4 sheet: 21 across. */
+function drawGrid(v) {
+  const step = v.width / 21;
+  ink.fillStyle = board.grid;
+  for (let i = 1; i < 21; i++) ink.fillRect(Math.round(v.x + i * step), v.y, 1, v.width * TALL);
+  for (let i = 1; i < 29.7; i++) ink.fillRect(v.x, Math.round(v.y + i * step), v.width, 1);
 }
 const pixels = () => { const r = devicePixelRatio; return { width: view.width * r, x: view.x * r, y: view.y * r }; };
 function redraw() {
   const v = pixels();
-  ink.fillStyle = "#161616";
+  ink.fillStyle = board.around;
   ink.fillRect(0, 0, canvas.width, canvas.height);
-  ink.fillStyle = "#fff";
+  ink.fillStyle = board.page;
   ink.fillRect(v.x, v.y, v.width, v.width * TALL);
-  drawAll(ink, v);
+  if (grid) drawGrid(v);
+  drawAll(ink, v, board.ink);
 }
 
 const place = (e) => [(e.clientX - box.left - view.x) / view.width, (e.clientY - box.top - view.y) / view.width, e.pointerType === "pen" ? e.pressure : 0.5];
@@ -191,7 +206,7 @@ let waiting = [], drawing = 0;
 /** Draws the points that arrived. */
 function settle() {
   const v = pixels();
-  for (const p of waiting) { segment(ink, stroke.at(-1) ?? p, p, v); stroke.push(p); }
+  for (const p of waiting) { segment(ink, stroke.at(-1) ?? p, p, v, board.ink); stroke.push(p); }
   waiting = [];
 }
 
@@ -427,6 +442,21 @@ $("redo").onclick = () => {
   redraw();
   keep();
 };
+function drawBoard() {
+  $("dark").setAttribute("aria-pressed", board === DARK);
+  $("grid").setAttribute("aria-pressed", grid);
+}
+function setBoard(to, squares) {
+  [board, grid] = [to, squares];
+  try {
+    localStorage.board = board === DARK ? "dark" : "light";
+    localStorage.grid = grid ? "on" : "off";
+  } catch { /* not kept */ }
+  drawBoard();
+  redraw();
+}
+$("dark").onclick = () => setBoard(board === DARK ? LIGHT : DARK, grid);
+$("grid").onclick = () => setBoard(board, !grid);
 $("clear").onclick = () => {
   if (!strokes.length) return;
   remember();
@@ -437,7 +467,7 @@ $("clear").onclick = () => {
   if (!still) canvas.animate([{ transform: "translateX(60px)", opacity: 0 }, {}], { duration: 260, easing: "cubic-bezier(.2, .8, .2, 1)" });
   say("New page. Undo brings the last one back.");
 };
-/** Only the part with ink, so that small writing stays readable. */
+/** Only the part with ink, so that small writing stays readable. Always dark on white and without the grid, which is easier to read. */
 function picture() {
   const points = strokes.flat();
   if (!points.length) return null;
@@ -449,9 +479,9 @@ function picture() {
   page.width = Math.ceil(wide * width);
   page.height = Math.ceil(high * width);
   const to = page.getContext("2d", { alpha: false });
-  to.fillStyle = "#fff";
+  to.fillStyle = LIGHT.page;
   to.fillRect(0, 0, page.width, page.height);
-  drawAll(to, { width, x: -left * width, y: -top * width });
+  drawAll(to, { width, x: -left * width, y: -top * width }, LIGHT.ink);
   return new Promise((done) => page.toBlob(done, "image/png"));
 }
 $("send").onclick = async () => {
@@ -700,6 +730,7 @@ addEventListener("visibilitychange", () => {
 });
 
 start();
+drawBoard();
 swap(Math.min(screen.width, screen.height) < 600);
 </script>
 </html>

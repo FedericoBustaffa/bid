@@ -156,6 +156,10 @@ bid-data/
 - **Reusing the prompt** (built): what changes with each message, such as the learner memory and
   the lesson's state, goes after the chat, so that providers charge less for all that came
   before. Claude has to be asked to do so, also through OpenRouter.
+- **Knowing the app** (built): the tutor's rules describe what the app offers (`core/src/app.md`),
+  and each message says what is set up here, whether a tablet is connected, the current shortcuts,
+  and how often the pen, photos and dictation were used on this computer. So it can suggest the way of
+  answering that suits the task and the student. A new feature has to be added to that file.
 - **Course material** (built): in lessons, exams and note reviews the tutor uses the PDFs of one folder,
   chosen on each device, or works from the files linked to the session with a fuzzy finder. It reads their text, and looks at pages as pictures for figures
   and formulas. The app only reads, and only inside that folder. Each reply shows the
@@ -178,7 +182,8 @@ bid-data/
   The tablet or phone that scans it can send pages to that chat.
   - Devices (agreed): an Android tablet with its pen, an Android phone.
   - Reading: a page is transcribed by the chat's vision model, mistakes included. The student fixes
-    what was misread, next to the picture, and then sends it. The tutor gets the text and,
+    what was misread, next to the picture, and then sends it. Review opens the page in large, with
+    the LaTeX and its output side by side. The tutor gets the text and,
     with that message only, the picture. Only the text is saved and synced.
   - Network (agreed): only devices on the same private network, never through the internet.
     The app listens on one address, port 8443, only while the code is shown or paired, with a new secret link each
@@ -189,6 +194,9 @@ bid-data/
     it. Touches are ignored while the pen is near. The page stays on the tablet until the next
     one. In the tablet's browser a plain canvas adds about 3 ms; faster canvases and
     predicted ink felt the same (`prototypes/ink`).
+  - Board: light or dark, where the ink turns white, with a thin grey grid that can be hidden. Its
+    squares are 1 cm if the page is an A4 sheet. What is sent is always dark on white and without
+    the grid, which is easier to read.
   - Eraser: a white circle, whose size can be chosen, takes away each stroke it touches. Undo
     brings it back, and Redo repeats it.
   - Phone: the same link opens the camera inside the page. It fills the screen, like a camera

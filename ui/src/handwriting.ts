@@ -20,6 +20,8 @@ export interface Paper {
   /** Built once, so that redrawing the chat doesn't disturb the typing. */
   node: HTMLElement;
   update: () => void;
+  /** Takes in what the student corrected. */
+  type: (text: string) => void;
 }
 interface Desk { id: string | null; papers: Paper[] }
 
@@ -37,6 +39,9 @@ let host: Window<Desk>;
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const dialog = $<HTMLDialogElement>("pair");
+const large = $<HTMLDialogElement>("reading");
+/** The page open in large. */
+let reviewed: { chat: Desk; paper: Paper } | null = null;
 
 /** The chat that a code is shown for, or that a device sends its pages to. */
 let paired: Desk | null = null;
@@ -87,12 +92,56 @@ export function drawPapers(chat: Desk) {
   box.replaceChildren(...nodes);
 }
 
+/** Where a connected device sends its pages, seen from a chat. */
+export const deviceFor = (chat: Desk) => (!connected ? "none" : paired === chat ? "here" : "elsewhere");
+
 export function drawPairing(chat: Desk) {
   const open = $("pair-open");
   const here = connected && paired === chat;
   const waiting = connected && paired !== chat && paired!.papers.length > 0;
   open.textContent = waiting ? "Page waiting" : here ? "Paired" : "Handwriting";
   open.toggleAttribute("data-on", waiting || here);
+}
+
+/** Opens a page in large, with its text and how it looks side by side. */
+function review(chat: Desk, paper: Paper) {
+  reviewed = { chat, paper };
+  const image = $("reading-picture").querySelector("img")!;
+  image.src = paper.picture;
+  image.toggleAttribute("data-large", false);
+  if (!large.open) large.showModal();
+  paper.update();
+  $("reading-text").focus();
+}
+
+function startReview() {
+  const [text, output] = [$<HTMLTextAreaElement>("reading-text"), $("reading-output")];
+  text.oninput = () => reviewed?.paper.type(text.value);
+  text.onkeydown = (event) => {
+    if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) return;
+    event.preventDefault();
+    large.close();
+  };
+  // The output goes along with the text, but can be scrolled by itself.
+  text.onscroll = () => {
+    const part = text.scrollTop / Math.max(1, text.scrollHeight - text.clientHeight);
+    output.scrollTop = part * (output.scrollHeight - output.clientHeight);
+  };
+  const image = $("reading-picture").querySelector("img")!;
+  image.onclick = () => image.toggleAttribute("data-large");
+  const page = (on: boolean) => {
+    $("reading-picture").hidden = !on;
+    $("reading-page").setAttribute("aria-pressed", String(on));
+  };
+  page(localStorage.getItem("reading-page") !== "off");
+  $("reading-page").onclick = () => {
+    const on = $("reading-picture").hidden === true;
+    page(on);
+    localStorage.setItem("reading-page", on ? "on" : "off");
+  };
+  $("reading-again").onclick = () => { if (reviewed) read(reviewed.chat, reviewed.paper); };
+  $("reading-close").onclick = () => large.close();
+  large.addEventListener("close", () => { reviewed = null; });
 }
 
 /** What a page adds to the message. */
@@ -113,7 +162,9 @@ function paper(chat: Desk, id: string, picture: string, note: string): Paper {
   const again = button("Read again", () => read(chat, made));
   const side = element("div", "paper-text");
   const row = element("div", "row");
-  row.append(state, again, button("Remove", () => {
+  const enlarge = button("Review", () => review(chat, made));
+  enlarge.title = "Open it in large, with the LaTeX and the output side by side";
+  row.append(state, enlarge, again, button("Remove", () => {
     chat.papers = chat.papers.filter((p) => p !== made);
     drawPapers(host.current());
     drawPairing(host.current());
@@ -135,6 +186,7 @@ function paper(chat: Desk, id: string, picture: string, note: string): Paper {
     if (mine !== turn) return;
     shown.innerHTML = html; // rendered by the Rust side, which escapes any HTML in the text
     drawMath(shown);
+    if (reviewed?.paper === made) $("reading-output").replaceChildren(...shown.cloneNode(true).childNodes);
   };
   const made: Paper = {
     id, picture, note, text: "", usage: null, reading: false, error: null, node,
@@ -143,15 +195,24 @@ function paper(chat: Desk, id: string, picture: string, note: string): Paper {
       field.disabled = again.disabled = made.reading;
       state.textContent = made.reading ? "Reading…" : made.error ?? "Fix what was misread, but leave your own mistakes: the tutor needs to see them.";
       state.toggleAttribute("data-error", !!made.error);
+      if (reviewed?.paper === made) {
+        const text = $<HTMLTextAreaElement>("reading-text");
+        if (text.value !== made.text) text.value = made.text;
+        text.disabled = $<HTMLButtonElement>("reading-again").disabled = made.reading;
+        $("reading-state").textContent = state.textContent;
+        $("reading-state").toggleAttribute("data-error", !!made.error);
+      }
       preview();
+    },
+    type(text) {
+      made.text = text;
+      if (field.value !== text) field.value = text;
+      clearTimeout(wait);
+      wait = window.setTimeout(preview, 150);
     },
   };
   let wait = 0;
-  field.oninput = () => {
-    made.text = field.value;
-    clearTimeout(wait);
-    wait = window.setTimeout(preview, 150);
-  };
+  field.oninput = () => made.type(field.value);
   return made;
 }
 
@@ -188,6 +249,7 @@ function receive(id: string, picture: string, note: string) {
   const old = chat.papers.findIndex((p) => p.id === id);
   if (old >= 0) {
     made.usage = chat.papers[old].usage;
+    if (reviewed?.paper === chat.papers[old]) review(chat, made);
     chat.papers[old] = made;
   } else {
     chat.papers.push(made);
@@ -274,6 +336,7 @@ function end(reason = "") {
 
 export async function startHandwriting<C extends Desk>(window: Window<C>) {
   host = window as unknown as Window<Desk>;
+  startReview();
   $("pair-open").onclick = openDialog;
   $("pair-close").onclick = () => dialog.close();
   $("pair-stop").onclick = async () => {

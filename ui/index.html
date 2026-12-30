@@ -15,12 +15,12 @@
       </div>
     </div>
     <nav>
-      <button id="new-lesson">New lesson</button>
-      <button id="new-exam">New exam</button>
-      <button id="new-review">Review a note</button>
-      <button id="new">New chat</button>
-      <button id="knowledge-open">Knowledge</button>
-      <input id="search" type="search" placeholder="Search" title="Search every chat (Ctrl+F)" aria-label="Search every chat" autocomplete="off" spellcheck="false" />
+      <button id="new-lesson" data-keys="new-lesson">New lesson</button>
+      <button id="new-exam" data-keys="new-exam">New exam</button>
+      <button id="new-review" data-keys="new-review">Review a note</button>
+      <button id="new" data-keys="new-chat">New chat</button>
+      <button id="knowledge-open" data-keys="knowledge">Knowledge</button>
+      <input id="search" type="search" placeholder="Search" title="Search every chat" data-keys="search" aria-label="Search every chat" autocomplete="off" spellcheck="false" />
       <div id="sessions">
         <div id="kinds">
         <h2 id="lessons-title">Lessons</h2>
@@ -34,14 +34,14 @@
         </div>
         <ul id="found" aria-label="Found" hidden></ul>
       </div>
-      <button id="sync" class="hint" title="Sync now" hidden></button>
-      <button id="settings-open" title="Settings (Ctrl+,)">Settings</button>
+      <button id="sync" class="hint" title="Sync now" data-keys="sync" hidden></button>
+      <button id="settings-open" data-keys="settings">Settings</button>
     </nav>
     <main id="chat">
       <header>
-        <button class="nav-toggle" title="Show or hide the sidebar (Ctrl+B)" aria-label="Sidebar">☰</button>
+        <button class="nav-toggle" title="Show or hide the sidebar" data-keys="sidebar" aria-label="Sidebar">☰</button>
         <span id="progress"></span>
-        <button id="lesson-map-open" title="Show the map of this lesson (Ctrl+M)" aria-expanded="false" hidden>Map</button>
+        <button id="lesson-map-open" title="Show the map of this lesson" data-keys="map" aria-expanded="false" hidden>Map</button>
       </header>
       <div id="stage">
       <div id="scroll"><div id="messages" aria-live="polite"></div></div>
@@ -66,10 +66,10 @@
       <div id="papers" aria-label="Handwritten pages"></div>
       <ul id="linked" aria-label="Linked course files"></ul>
       <form id="composer">
-        <button type="button" id="pair-open" title="Write on a tablet, or photograph paper with a phone">Handwriting</button>
-        <button type="button" id="link-files" title="Link course files (Ctrl+P)" hidden>Files</button>
+        <button type="button" id="pair-open" title="Write on a tablet, or photograph paper with a phone" data-keys="handwriting">Handwriting</button>
+        <button type="button" id="link-files" title="Link course files" data-keys="files" hidden>Files</button>
         <textarea id="input" rows="1" placeholder="Ask something" aria-label="Message"></textarea>
-        <button type="button" id="voice" title="Dictate" aria-label="Dictate"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" /></svg></button>
+        <button type="button" id="voice" title="Dictate" data-keys="dictate" aria-label="Dictate"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" /></svg></button>
         <div id="voice-bar" hidden>
           <button type="button" id="voice-cancel" title="Throw it away (Esc)">Cancel</button>
           <div id="voice-wave" aria-hidden="true"></div>
@@ -80,10 +80,10 @@
         <button id="send">Send</button>
       </form>
       <footer id="usage" aria-label="Model and usage of this chat">
-        <button id="model" title="Choose a model"></button>
+        <button id="model" title="Choose a model" data-keys="tutor"></button>
         <select id="effort" title="How much the model thinks before replying" aria-label="Thinking level" hidden></select>
-        <button id="helper-model" class="role" title="The model that searches your files and makes visuals and exercises, in this chat"></button>
-        <button id="vision-model" class="role" title="The model that looks at handwriting, figures and scans, in this chat"></button>
+        <button id="helper-model" data-keys="helper" class="role" title="The model that searches your files and makes visuals and exercises, in this chat"></button>
+        <button id="vision-model" data-keys="vision" class="role" title="The model that looks at handwriting, figures and scans, in this chat"></button>
         <span id="plan" hidden>Using ChatGPT plan · <a href="https://chatgpt.com/settings/usage">Manage usage</a></span>
         <span id="spent">
         <span title="Tokens sent to and received from the models in this chat">Tokens <output id="tokens"></output></span>
@@ -95,7 +95,7 @@
 
     <main id="knowledge" hidden>
       <header>
-        <button class="nav-toggle" title="Show or hide the sidebar (Ctrl+B)" aria-label="Sidebar">☰</button>
+        <button class="nav-toggle" title="Show or hide the sidebar" data-keys="sidebar" aria-label="Sidebar">☰</button>
         <button id="back" title="All topics">← Topics</button>
         <strong id="topic-name"></strong>
         <select id="order" aria-label="Order">
@@ -156,6 +156,22 @@
       <div class="row"><button id="pair-stop" class="remove">Stop pairing</button><button id="pair-close" class="primary">Close</button></div>
     </dialog>
 
+    <dialog id="reading" aria-labelledby="reading-title">
+      <header>
+        <h2 id="reading-title">Review the page</h2>
+        <p id="reading-state" class="hint" role="status"></p>
+        <button type="button" id="reading-page" title="Show or hide the handwriting">Page</button>
+        <button type="button" id="reading-again">Read again</button>
+        <button type="button" id="reading-close" class="primary" title="Close (Esc)">Done</button>
+      </header>
+      <div id="reading-picture"><img alt="Your handwritten page" title="Click to enlarge" /></div>
+      <div id="reading-sides">
+        <label for="reading-text">LaTeX</label><span>Output</span>
+        <textarea id="reading-text" spellcheck="false"></textarea>
+        <div id="reading-output" class="body" tabindex="0" aria-label="Output"></div>
+      </div>
+    </dialog>
+
     <dialog id="finder">
       <input id="finder-search" type="search" autocomplete="off" spellcheck="false" />
       <ul id="finder-list" class="choices"></ul>
@@ -181,6 +197,7 @@
     <dialog id="settings" aria-label="Settings" tabindex="-1">
       <div id="settings-tabs" role="tablist" aria-label="Settings" aria-orientation="vertical">
         <button type="button" id="tab-appearance" role="tab" aria-controls="settings-appearance">Appearance</button>
+        <button type="button" id="tab-shortcuts" role="tab" aria-controls="settings-shortcuts">Shortcuts</button>
         <button type="button" id="tab-providers" role="tab" aria-controls="settings-providers">Providers</button>
         <button type="button" id="tab-models" role="tab" aria-controls="settings-models">Models</button>
         <button type="button" id="tab-folders" role="tab" aria-controls="settings-folders">Folders</button>
@@ -201,8 +218,16 @@
               <span class="field"><input id="look-chat-size" type="range" min="12" max="28" step="1" /><input id="look-chat-size-number" type="number" min="12" max="28" step="1" aria-label="Chat size in pixels" />px</span>
               <label for="look-mono">Code font</label><select id="look-mono"></select>
             </div>
-            <p class="hint">Only for this device. Ctrl + and Ctrl − change the chat's size, Ctrl 0 resets it.</p>
+            <p class="hint">Only for this device. The chat's size also has keys, in Shortcuts.</p>
             <button type="button" id="look-reset">Reset</button>
+          </section>
+          <section id="settings-shortcuts" role="tabpanel" aria-labelledby="tab-shortcuts">
+            <h2>Shortcuts</h2>
+            <p class="hint">Click the keys to change them, then press the new ones. Backspace leaves none, Esc keeps what was there. Only for this device.</p>
+            <p id="shortcut-note" class="hint" role="status"></p>
+            <div id="shortcut-list"></div>
+            <p class="hint">Always the same: Enter sends, Shift+Enter starts a new line, and Esc closes what is open.</p>
+            <button type="button" id="shortcut-reset">Reset all</button>
           </section>
           <section id="settings-providers" role="tabpanel" aria-labelledby="tab-providers">
             <h2>Providers</h2>

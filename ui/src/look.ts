@@ -1,7 +1,6 @@
 /** Theme, fonts and sizes, kept on this device: others may have other fonts and another screen. */
 
 import { invoke } from "@tauri-apps/api/core";
-import { command } from "./keys";
 
 type Theme = "oled" | "light" | "system";
 /** The interface and the chat have a font and a size each, so reading larger doesn't zoom the app. */
@@ -65,6 +64,9 @@ function change(next: Partial<Look>) {
   apply();
 }
 
+/** Makes the chat's text larger or smaller, or as it was at first. */
+export const resizeChat = (by: number | null) => change({ chatSize: by === null ? standard.chatSize : within("chatSize", look.chatSize + by) });
+
 function fill(id: string, names: string[], chosen: string, standard = "System default") {
   const select = $<HTMLSelectElement>(id);
   // A font that was removed stays in the list, so that it isn't changed by itself.
@@ -110,12 +112,4 @@ export function startLook(changed: () => void) {
     change(standard);
     for (const id of ["look-ui-font", "look-chat-font", "look-mono"]) $<HTMLSelectElement>(id).value = "";
   };
-  // The keys change the chat's text alone.
-  addEventListener("keydown", (event) => {
-    if (!command(event)) return;
-    const to = { "+": look.chatSize + 1, "=": look.chatSize + 1, "-": look.chatSize - 1, "0": standard.chatSize }[event.key];
-    if (to === undefined) return;
-    event.preventDefault();
-    change({ chatSize: within("chatSize", to) });
-  });
 }

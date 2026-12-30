@@ -98,6 +98,16 @@ export function fly(message: HTMLElement, from: DOMRect) {
 /** How long a dialog takes to leave, as in the style sheet. */
 const LEAVING = 160;
 
+/** The open dialogs, the last one on top. */
+const opened: HTMLDialogElement[] = [];
+
+/** Closes the dialog on top. False when there is none. */
+export function closeTopDialog() {
+  const open = opened.filter((d) => d.open);
+  open.findLast((d) => d.dataset.closing === undefined)?.close();
+  return open.length > 0;
+}
+
 /**
  * Lets every dialog be seen leaving: closing marks it, and it closes once it has faded.
  * Opening is animated by the style sheet alone.
@@ -125,6 +135,8 @@ export function animateDialogs() {
     dialog.showModal = () => {
       stay();
       showModal();
+      if (opened.includes(dialog)) opened.splice(opened.indexOf(dialog), 1);
+      opened.push(dialog);
     };
     // Escape closes without asking `close`.
     dialog.addEventListener("cancel", (event) => {

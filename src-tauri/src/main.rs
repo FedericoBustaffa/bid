@@ -6,6 +6,7 @@ use bid_core::{
     antigravity,
     chatgpt::{self, Access, Account},
     coding::{self, Exercise, Report, Workshop},
+    abilities::{self, Ready, Ways},
     companion::{self, Network, News, Pairing},
     config::{self, Defaults, Place, Roles, Settings},
     exam::{Exam, Examiner, Progress},
@@ -1068,6 +1069,9 @@ struct Ask {
     /// The handwritten pages the message was read from, and what reading them cost.
     pictures: Vec<String>,
     usage: Option<Usage>,
+    /// What the student can use to answer, and has used.
+    #[serde(default)]
+    ways: Ways,
 }
 
 #[tauri::command]
@@ -1105,12 +1109,12 @@ async fn reply(
     roles: Roles,
     session: Uuid,
     new: bool,
-    Ask { message, edit, code, lesson, note, exam, files, vision, tools: can_use_tools, pictures, usage }: Ask,
+    Ask { message, edit, code, lesson, note, exam, files, vision, tools: can_use_tools, pictures, usage, ways }: Ask,
     cancel: &CancellationToken,
     updates: &Channel<Update>,
 ) -> Result<Outcome, String> {
     let Settings { provider, model, effort } = choice.clone();
-    let mut rules = config::tutor_rules(&app.data).map_err(text)?;
+    let mut rules = format!("{}\n\n{}", config::tutor_rules(&app.data).map_err(text)?, abilities::APP);
     // What changes from one message to the next goes with the last one, so that the rest can be reused.
     let mut now_known: Vec<String> = Vec::new();
     let mut entries = app.events.load().map_err(text)?;
@@ -1204,6 +1208,10 @@ async fn reply(
     now_known.push(format!("Today is {}.\n\n{known}", learner::day(now)));
     // Who looks at pictures: the model chosen for it, or the tutor's own if it can.
     let eye = roles.vision.clone().or_else(|| vision.then(|| choice.clone()));
+    let voice = voice_key().await;
+    let chosen = |place: Place| place.folder(&app.local).ok().flatten().is_some();
+    let ready = Ready { sight: eye.is_some(), dictation: voice.saved || voice.variable.is_some(), tools: can_use_tools, course: chosen(Place::Course), notes: chosen(Place::Vault) };
+    now_known.push(abilities::context(ready, &ways));
     let mut tools = Vec::new();
     let mut reading = Reading::default();
     if lesson.is_some() || examiner.is_some() || note.is_some() {

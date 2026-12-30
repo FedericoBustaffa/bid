@@ -3,13 +3,14 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { closeKnowledge, onOpenSession, onStudy, openKnowledge, refreshKnowledge } from "./knowledge";
 import { exercisePanel, type Exercise } from "./exercise";
-import { drawPairing, drawPapers, forgetChat, keptChat, notReady, startHandwriting, words, type Paper, type Usage } from "./handwriting";
+import { deviceFor, drawPairing, drawPapers, forgetChat, keptChat, notReady, startHandwriting, words, type Paper, type Usage } from "./handwriting";
 import { startDropdowns } from "./dropdown";
 import { startVoice, type VoiceKey } from "./voice";
-import { listFonts, startLook } from "./look";
-import { command, nameKeys } from "./keys";
+import { listFonts, resizeChat, startLook } from "./look";
+import { shortcutsToTell, startShortcuts } from "./shortcuts";
+import { used, waysUsed } from "./ways";
 import { MapView, type Topic } from "./map";
-import { animateDialogs, fadeWords, fly, follower } from "./motion";
+import { animateDialogs, closeTopDialog, fadeWords, fly, follower } from "./motion";
 import { drawMath } from "./math";
 import { closeVisual, showVisual, tryOut, visualShown, type Visual } from "./visual";
 
@@ -659,6 +660,8 @@ async function send(message: string | null, code: string | null = null, papers: 
       started = true;
       target.edit = null;
       target.papers = target.papers.filter((p) => !papers.includes(p));
+      // The tablet's pages are drawings, the phone's are photos.
+      for (const p of papers) used(p.picture.startsWith("data:image/png") ? "pen" : "photo");
       target.id = update.session;
       target.messages = update.messages;
       busy.set(update.session, target);
@@ -680,7 +683,7 @@ async function send(message: string | null, code: string | null = null, papers: 
       session: target.id,
       choice: target.choice,
       roles: target.roles,
-      ask: { message, edit, code, lesson: target.lesson, note: target.note, exam: target.exam, files: target.files, vision: currentModel()?.vision ?? false, tools: currentModel()?.tools ?? false, pictures: papers.map((p) => p.picture), usage: total(papers) },
+      ask: { message, edit, code, lesson: target.lesson, note: target.note, exam: target.exam, files: target.files, vision: currentModel()?.vision ?? false, tools: currentModel()?.tools ?? false, pictures: papers.map((p) => p.picture), usage: total(papers), ways: { ...waysUsed(), device: deviceFor(target), keys: shortcutsToTell() } },
       updates,
     });
   } catch (e) {
@@ -1428,36 +1431,41 @@ $("settings-open").onclick = openSettings;
 document.addEventListener("keydown", (event) => {
   if (event.key === "Tab") event.preventDefault();
 });
-document.addEventListener("keydown", (event) => {
-  if (event.key !== "," || !command(event)) return;
-  event.preventDefault();
-  if (settingsDialog.open) settingsDialog.close();
-  else if (!document.querySelector("dialog[open]")) openSettings();
-});
 $("settings-close").onclick = () => settingsDialog.close();
 $("lesson-map-open").onclick = () => drawLessonMap($("lesson-map").hidden === true).catch(fail);
 $("lesson-map-close").onclick = () => { drawLessonMap(false).catch(fail); input.focus(); };
-document.addEventListener("keydown", (event) => {
-  if (!command(event) || event.shiftKey || document.querySelector("dialog[open]")) return;
-  const key = event.key.toLowerCase();
-  if (key !== "b" && key !== "f") return;
-  event.preventDefault();
-  if (key === "b") return showSidebar(!sidebarShown());
-  showSidebar(true);
-  searchBox.select();
-});
-document.addEventListener("keydown", (event) => {
-  if ($("chat").hidden || document.querySelector("dialog[open]")) return;
-  if (event.key.toLowerCase() === "p" && command(event) && !event.shiftKey) {
-    event.preventDefault();
-    if (needsTools(chat)) linkFiles();
-  }
-  if (event.key === "Escape" && !$("lesson-map").hidden) drawLessonMap(false).catch(fail);
-  if (event.key.toLowerCase() === "m" && event.ctrlKey && !event.altKey && !event.shiftKey) {
-    event.preventDefault();
-    drawLessonMap($("lesson-map").hidden === true).catch(fail);
-  }
-});
+/** Does what clicking a button would, if it can be clicked now. */
+function press(id: string) {
+  const button = $<HTMLButtonElement>(id);
+  if (!button.hidden && !button.disabled) button.click();
+}
+/** For what belongs to the chat, which Knowledge may be covering. */
+const inChat = (run: () => void) => () => { if (!$("chat").hidden) run(); };
+
+function openNeighbour(by: number) {
+  const all = [...$("sessions").querySelectorAll<HTMLElement>("li[data-id]")].filter((item) => item.offsetParent);
+  const at = all.findIndex((item) => item.dataset.id === chat.id);
+  const next = all[at < 0 ? (by > 0 ? 0 : all.length - 1) : at + by];
+  next?.scrollIntoView({ block: "nearest" });
+  next?.querySelector<HTMLElement>(".open")!.click();
+}
+
+function backToChat() {
+  closeKnowledge();
+  input.focus();
+}
+
+/** Closes what is on top, one thing at a time. */
+function escape() {
+  const menu = document.querySelector<HTMLElement>(".menu:popover-open");
+  if (menu) menu.hidePopover();
+  else if (closeTopDialog()) return true;
+  else if (!$("knowledge").hidden) $("back").hidden ? backToChat() : press("back");
+  else if (!$("lesson-map").hidden) press("lesson-map-close");
+  else if (visualShown()) press("visual-close");
+  else return false;
+  return true;
+}
 $("welcome-close").onclick = () => $<HTMLDialogElement>("welcome").close();
 $<HTMLDialogElement>("welcome").onclose = () => localStorage.setItem("welcomed", "yes");
 $("page-close").onclick = () => $<HTMLDialogElement>("page").close();
@@ -1472,7 +1480,40 @@ document.addEventListener("click", (event) => {
   if (url) invoke("open_link", { url }).catch(fail);
 });
 
-nameKeys();
+startShortcuts({
+  "new-lesson": () => press("new-lesson"),
+  "new-exam": () => press("new-exam"),
+  "new-review": () => press("new-review"),
+  "new-chat": () => press("new"),
+  knowledge: () => ($("knowledge").hidden ? press("knowledge-open") : backToChat()),
+  search: () => {
+    if (sidebarShown()) return searchBox.select();
+    showSidebar(true);
+    // It can't take the focus until it has started to slide in.
+    requestAnimationFrame(() => requestAnimationFrame(() => searchBox.select()));
+  },
+  previous: () => openNeighbour(-1),
+  next: () => openNeighbour(1),
+  sidebar: () => showSidebar(!sidebarShown()),
+  settings: () => {
+    if (settingsDialog.open) settingsDialog.close();
+    else if (!document.querySelector("dialog[open]")) openSettings();
+  },
+  write: backToChat,
+  stop: inChat(() => { if (chat.live !== null && chat.id) invoke("stop", { session: chat.id }).catch(fail); }),
+  files: inChat(() => press("link-files")),
+  map: inChat(() => press("lesson-map-open")),
+  handwriting: inChat(() => press("pair-open")),
+  dictate: inChat(() => press($("voice-bar").hidden ? "voice" : "voice-done")),
+  manage: inChat(() => $("sessions").querySelector<HTMLElement>(`li[data-id="${chat.id}"] .more`)?.click()),
+  tutor: inChat(() => press("model")),
+  helper: inChat(() => press("helper-model")),
+  vision: inChat(() => press("vision-model")),
+  larger: () => resizeChat(1),
+  smaller: () => resizeChat(-1),
+  standard: () => resizeChat(null),
+  sync: () => press("sync"),
+}, escape);
 startDropdowns();
 animateDialogs();
 startLook(() => setInput(input.value));
@@ -1480,6 +1521,7 @@ try {
   invoke<VoiceKey>("voice_key").then((state) => $("voice-key").replaceChildren(voiceForm(state)), fail);
   await startVoice({
     put(text) {
+      if (text.trim()) used("dictation");
       // Where the cursor was, apart from what is around it.
       const [before, after] = [input.value.slice(0, input.selectionStart), input.value.slice(input.selectionEnd)];
       const start = before + (before && !/\s$/.test(before) ? " " : "") + text;

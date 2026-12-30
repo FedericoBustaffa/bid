@@ -47,6 +47,7 @@ And also:
 - **Exams** on what you studied, and **reviews** of your Obsidian notes.
 - **Your course PDFs**, which lessons can read and cite by page.
 - **Handwriting** from a tablet, or a photo of paper from a phone, over your own network.
+- **A tutor that knows the app**: it suggests the pen, dictation, code or a visual when they suit the task.
 - **Dictation** in 55 languages, even mixed, with a Deepgram key of yours.
 - **Sync** between computers through a private git repository of yours.
 - Tokens, context and cost of each chat, always in sight, and split by model.
@@ -120,6 +121,9 @@ scan the code in one of two ways:
 - **With the browser**, on any device. It warns about the certificate, because your computer made
   it, and a firewall must let port 8443 in from that network.
 
+The tablet's board can be light or dark, with a grid of 1 cm squares on an A4 page. What you send
+arrives dark on white and without the grid.
+
 To dictate, add a [Deepgram](https://deepgram.com) API key in Settings, Providers, or set `DEEPGRAM_API_KEY`,
 then press the microphone next to the message. The recording goes to Deepgram, which you pay, and
 comes back as text to check before sending. Enter ends it, Esc throws it away.
@@ -128,15 +132,26 @@ comes back as text to check before sending. Enter ends it, Esc throws it away.
 
 | Keys | |
 |---|---|
-| Ctrl+, | Settings |
+| Ctrl+L, E, R, N | New lesson, new exam, review a note, new chat |
+| Ctrl+K | Knowledge, or back to the chat |
 | Ctrl+F | Search every chat |
+| Ctrl+Page Up, Page Down | Previous and next chat |
 | Ctrl+B | Hide the sidebar |
-| Ctrl+M | The lesson's map |
+| Ctrl+, | Settings |
+| Ctrl+I | Go to the message box |
+| Ctrl+. | Stop the reply |
 | Ctrl+P | Link course files |
+| Ctrl+M | The lesson's map |
+| Ctrl+D | Dictate, and again to finish |
+| Ctrl+Shift+H | Handwriting |
+| Ctrl+Shift+R | Rename, export or delete the chat |
+| Ctrl+T | Choose the tutor's model |
 | Ctrl +, −, 0 | The chat's text size |
+| Ctrl+S | Sync now |
+| Esc | Close what is open: a menu, a window, the map, a visual, Knowledge |
 
-On a Mac use ⌘, except for Ctrl+M. The ⋯ next to a chat renames, exports (Markdown, in the
-downloads folder) or deletes it.
+Change them in Settings, Shortcuts. On a Mac use ⌘, except for Ctrl+M. The ⋯ next to a chat
+renames, exports (Markdown, in the downloads folder) or deletes it.
 
 ## Your data
 
