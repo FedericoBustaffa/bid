@@ -9,6 +9,10 @@ on:
         type: choice
         options: [all, linux, windows, mac]
         default: all
+      release:
+        description: Draft a release with the Windows installer
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -45,8 +49,12 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: cargo test --workspace --no-fail-fast
+      # A release also signs the installer, so that installed copies accept it as an update.
       - if: ${{ !cancelled() }}
-        run: npm run tauri build -- ${{ fromJSON('{"linux":"--no-bundle", "windows":"", "mac":"--target universal-apple-darwin"}')[matrix.name] }}
+        run: npm run tauri build -- ${{ fromJSON('{"linux":"--no-bundle", "windows":"", "mac":"--target universal-apple-darwin"}')[matrix.name] }} ${{ inputs.release && matrix.name == 'windows' && '--config src-tauri/tauri.release.conf.json' || '' }}
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ inputs.release && matrix.name == 'windows' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ inputs.release && matrix.name == 'windows' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
       # The window has to stay open, and a picture shows what it looks like.
       - if: ${{ !cancelled() && matrix.name == 'windows' }}
         shell: pwsh
@@ -73,5 +81,34 @@ jobs:
           path: |
             target/release/bid
             target/release/bundle/nsis/*.exe
+            target/release/bundle/nsis/*.sig
             target/universal-apple-darwin/release/bundle/dmg/*.dmg
             window.png
+
+  # A draft is seen only by you: publish it on the Releases page, and installed copies offer it.
+  release:
+    if: ${{ inputs.release && (inputs.only == 'all' || inputs.only == 'windows') }}
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        with: { name: windows, path: built }
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(jq -r .version src-tauri/tauri.conf.json)
+          if gh release view "v$version" >/dev/null 2>&1; then
+            echo "v$version exists already: raise the version in src-tauri/tauri.conf.json" >&2
+            exit 1
+          fi
+          # GitHub would change the spaces in the name, and the link below with them.
+          installer="BreakItDown_${version}_x64-setup.exe"
+          mkdir out
+          cp "$(find built -name '*-setup.exe')" "out/$installer"
+          jq -n --arg version "$version" --rawfile signature "$(find built -name '*-setup.exe.sig')" \
+            --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/v$version/$installer" \
+            '{version: $version, platforms: {"windows-x86_64": {signature: $signature, url: $url}}}' > out/latest.json
+          gh release create "v$version" out/* --draft --target "$GITHUB_SHA" --title "Break It Down $version" --generate-notes

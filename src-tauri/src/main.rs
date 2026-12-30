@@ -522,6 +522,36 @@ fn sync_now(handle: AppHandle) {
     });
 }
 
+/// The newer version that can be installed, if there is one. Only the Windows installer updates itself.
+#[tauri::command]
+async fn check_update(handle: AppHandle) -> Result<Option<String>, String> {
+    #[cfg(windows)]
+    if !cfg!(debug_assertions) {
+        use tauri_plugin_updater::UpdaterExt;
+        let found = handle.updater().map_err(text)?.check().await.map_err(text)?;
+        return Ok(found.map(|update| update.version));
+    }
+    let _ = handle;
+    Ok(None)
+}
+
+/// Downloads the newer version and runs its installer, which closes the app and opens it again.
+#[tauri::command]
+async fn install_update(handle: AppHandle, app: State<'_, App>) -> Result<(), String> {
+    if !app.running.lock().unwrap().is_empty() {
+        return Err("A reply is still on its way. Update when it has arrived.".into());
+    }
+    #[cfg(windows)]
+    {
+        use tauri_plugin_updater::UpdaterExt;
+        if let Some(update) = handle.updater().map_err(text)?.check().await.map_err(text)? {
+            update.download_and_install(|_, _| {}, || {}).await.map_err(text)?;
+        }
+    }
+    let _ = handle;
+    Ok(())
+}
+
 fn reload_settings(app: &App) -> Result<(), String> {
     let mut settings = app.settings.lock().unwrap();
     *settings = Defaults::load(&app.data).map_err(text)?;
@@ -1490,6 +1520,8 @@ fn main() {
             page.body(visual::FRAME.as_bytes()).expect("a valid answer")
         })
         .setup(|app| {
+            #[cfg(windows)]
+            app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
             let (data, local, cache) = match debug_var("BID_DATA_DIR") {
                 Some(dir) => (PathBuf::from(&dir).join("data"), PathBuf::from(&dir).join("local"), PathBuf::from(dir).join("cache")),
                 None => (app.path().app_data_dir()?.join("data"), app.path().app_config_dir()?, app.path().app_cache_dir()?.join("pages")),
@@ -1527,7 +1559,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            start, sync_now, set_repository, current_choice, sessions, open_session, rename_session, search_sessions, export_session, delete_session, fonts, models, set_choice, set_key, voice_key, set_voice_key, start_recording, finish_recording, cancel_recording, sign_in, cancel_sign_in, sign_out, set_antigravity, open_link, stop, send, run_code, visual_tried, save_visual, networks, pair, seek_devices, unpair, read_handwriting, preview,
+            start, sync_now, check_update, install_update, set_repository, current_choice, sessions, open_session, rename_session, search_sessions, export_session, delete_session, fonts, models, set_choice, set_key, voice_key, set_voice_key, start_recording, finish_recording, cancel_recording, sign_in, cancel_sign_in, sign_out, set_antigravity, open_link, stop, send, run_code, visual_tried, save_visual, networks, pair, seek_devices, unpair, read_handwriting, preview,
             knowledge, sheet, correct, undo, import_learning, lesson_map, folder_state, set_folder, find_files, extra_folders, add_folder, remove_folder, page_picture
         ])
         .run(tauri::generate_context!())

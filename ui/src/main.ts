@@ -1188,6 +1188,23 @@ function syncNow() {
 }
 
 $("sync").onclick = syncNow;
+
+/** Offers a newer version, if one was published. Without a connection there is nothing to say. */
+async function offerUpdate() {
+  const version = await invoke<string | null>("check_update").catch(() => null);
+  if (!version) return;
+  const button = $<HTMLButtonElement>("update");
+  button.textContent = `Update to ${version}`;
+  button.hidden = false;
+  button.onclick = async () => {
+    button.disabled = true;
+    button.textContent = "Downloading…";
+    await invoke("install_update").catch(fail);
+    button.disabled = false;
+    button.textContent = `Update to ${version}`;
+  };
+}
+void offerUpdate();
 $("repo-remove").onclick = () => setRepository("");
 $("repo-form").onsubmit = (event) => {
   event.preventDefault();

@@ -96,6 +96,10 @@ Windows and macOS (14.5 or later) installers: start the Build workflow on GitHub
 download the installer from its page. It is not signed, so the first time Windows asks you to
 confirm (More info, Run anyway), and macOS wants it allowed in System Settings, Privacy & Security.
 
+An installed copy on Windows offers each new version with an **Update** button. To publish one,
+raise `version` in `src-tauri/tauri.conf.json`, push, start the Build workflow with the release box
+ticked, and publish the draft it leaves on the Releases page.
+
 ### Optional
 
 Lessons, exams and note reviews can use your course PDFs: choose their folder in Settings, or
