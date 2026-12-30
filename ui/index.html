@@ -61,6 +61,7 @@
         <div id="lesson-map-box"></div>
       </section>
       </div>
+      <div id="working" role="status" hidden><span id="working-who"></span><span id="working-step"></span><output id="working-time" aria-live="off"></output></div>
       <p id="error" role="alert" hidden></p>
       <div id="papers" aria-label="Handwritten pages"></div>
       <ul id="linked" aria-label="Linked course files"></ul>
@@ -68,15 +69,27 @@
         <button type="button" id="pair-open" title="Write on a tablet, or photograph paper with a phone">Handwriting</button>
         <button type="button" id="link-files" title="Link course files (Ctrl+P)" hidden>Files</button>
         <textarea id="input" rows="1" placeholder="Ask something" aria-label="Message"></textarea>
+        <button type="button" id="voice" title="Dictate" aria-label="Dictate"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" /></svg></button>
+        <div id="voice-bar" hidden>
+          <button type="button" id="voice-cancel" title="Throw it away (Esc)">Cancel</button>
+          <div id="voice-wave" aria-hidden="true"></div>
+          <span id="voice-words" role="status"></span>
+          <output id="voice-time" aria-label="Length"></output>
+          <button type="button" id="voice-done" title="Turn it into text (Enter)">Done</button>
+        </div>
         <button id="send">Send</button>
       </form>
       <footer id="usage" aria-label="Model and usage of this chat">
         <button id="model" title="Choose a model"></button>
         <select id="effort" title="How much the model thinks before replying" aria-label="Thinking level" hidden></select>
+        <button id="helper-model" class="role" title="The model that searches your files and makes visuals and exercises, in this chat"></button>
+        <button id="vision-model" class="role" title="The model that looks at handwriting, figures and scans, in this chat"></button>
         <span id="plan" hidden>Using ChatGPT plan · <a href="https://chatgpt.com/settings/usage">Manage usage</a></span>
-        <span title="Tokens sent to and received from the model in this chat">Tokens <output id="tokens"></output></span>
+        <span id="spent">
+        <span title="Tokens sent to and received from the models in this chat">Tokens <output id="tokens"></output></span>
         <span title="How much of the model's context the chat fills">Context <span id="context-ring" aria-hidden="true"></span> <output id="context"></output></span>
         <span title="Cost of this chat">Cost <output id="cost"></output></span>
+        </span>
       </footer>
     </main>
 
@@ -128,13 +141,17 @@
     <dialog id="pair">
       <h2>Write by hand</h2>
       <p id="pair-state" role="status"></p>
+      <div id="pair-joined" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m5 12.5 5 5L19.5 7" /></svg></div>
       <div id="pair-code"></div>
-      <p id="pair-link" class="hint"></p>
+      <div id="pair-ways">
+        <p><strong>With the Android app</strong>Open Break It Down on the device, tap Scan the code, and point it here.</p>
+        <p><strong>With the browser</strong>Scan the code with the device's camera, or type <span id="pair-link"></span></p>
+      </div>
       <label id="pair-network-line">Network <select id="pair-network"></select></label>
       <details class="hint">
         <summary>The page doesn't open</summary>
-        <p>The tablet or phone must be on the same network as this computer. The browser warns that it doesn't know the certificate, because this computer made it: choose Advanced, then Proceed.</p>
-        <p>If it keeps loading, a firewall may be blocking port 8443, or the network keeps devices apart, as many universities do. In that case connect both to a hotspot.</p>
+        <p>The tablet or phone must be on the same network as this computer. The browser, not the app, warns that it doesn't know the certificate, because this computer made it: choose Advanced, then Proceed.</p>
+        <p>If it keeps loading, a firewall on this computer may be blocking port 8443: the Android app works anyway. If the app doesn't connect either, the network keeps devices apart, as many universities do: connect both to a hotspot.</p>
       </details>
       <div class="row"><button id="pair-stop" class="remove">Stop pairing</button><button id="pair-close" class="primary">Close</button></div>
     </dialog>
@@ -147,6 +164,7 @@
     </dialog>
 
     <dialog id="models">
+      <h2 id="models-title"></h2>
       <div id="providers" class="field" role="tablist"></div>
       <input id="model-search" type="search" placeholder="Search models" aria-label="Search models" />
       <ul id="model-list" class="choices"></ul>
@@ -164,6 +182,7 @@
       <div id="settings-tabs" role="tablist" aria-label="Settings" aria-orientation="vertical">
         <button type="button" id="tab-appearance" role="tab" aria-controls="settings-appearance">Appearance</button>
         <button type="button" id="tab-providers" role="tab" aria-controls="settings-providers">Providers</button>
+        <button type="button" id="tab-models" role="tab" aria-controls="settings-models">Models</button>
         <button type="button" id="tab-folders" role="tab" aria-controls="settings-folders">Folders</button>
         <button type="button" id="tab-sync" role="tab" aria-controls="settings-sync">Sync</button>
       </div>
@@ -189,12 +208,35 @@
             <h2>Providers</h2>
             <p class="hint">API keys and the ChatGPT sign-in are stored in this computer's keyring and never synced.</p>
           <div id="keys"></div>
+            <h2>Voice</h2>
+            <p class="hint">To dictate messages. What you record is sent to Deepgram, which turns it into text and is asked not to keep it. You pay them for it.</p>
+          <div id="voice-key"></div>
+          </section>
+          <section id="settings-models" role="tabpanel" aria-labelledby="tab-models">
+            <h2>Models</h2>
+            <p class="hint">What new chats start with. In a chat you can change each one from the bar at the bottom, only for that chat.</p>
+            <div class="role-default">
+              <strong>Tutor</strong>
+              <p class="hint">Talks to you, teaches and judges your answers. Pick a strong model.</p>
+              <div class="field"><button type="button" id="default-tutor"></button><select id="default-tutor-effort" aria-label="Tutor's thinking level" hidden></select></div>
+            </div>
+            <div class="role-default">
+              <strong>Helper</strong>
+              <p class="hint">Searches and reads your files, and makes visuals and coding exercises. Most tokens go here, so a cheap model saves the most.</p>
+              <div class="field"><button type="button" id="default-helper"></button><select id="default-helper-effort" aria-label="Helper's thinking level" hidden></select></div>
+            </div>
+            <div class="role-default">
+              <strong>Vision</strong>
+              <p class="hint">Reads your handwriting and photos, and looks at figures and scanned pages.</p>
+              <div class="field"><button type="button" id="default-vision"></button><select id="default-vision-effort" aria-label="Vision's thinking level" hidden></select></div>
+            </div>
+            <p id="models-state" class="hint" role="status"></p>
           </section>
           <section id="settings-folders" role="tabpanel" aria-labelledby="tab-folders">
             <h2>Folders</h2>
             <form id="course-form">
               <label for="course">Course folder</label>
-              <p class="hint">In lessons and reviews the tutor can search the PDFs in this folder. It only reads them, and the pages it opens go to the chat's provider.</p>
+              <p class="hint">Slides, books and papers. The tutor and its helper search them and follow their notation. They are only read, and what is opened goes to the providers of the chat's models.</p>
               <div class="field">
                 <input id="course" placeholder="~/courses" autocomplete="off" spellcheck="false" />
                 <button class="primary">Save</button>
@@ -203,12 +245,22 @@
             </form>
             <form id="vault-form">
               <label for="vault">Notes folder</label>
-              <p class="hint">Your Obsidian vault. Only the notes you choose to review are opened, and they are never changed.</p>
+              <p class="hint">Your Obsidian vault. The helper can search your notes, and you can ask for a review of one. They are never changed.</p>
               <div class="field">
                 <input id="vault" placeholder="~/vault" autocomplete="off" spellcheck="false" />
                 <button class="primary">Save</button>
               </div>
               <p id="vault-state" class="hint"></p>
+            </form>
+            <form id="extra-form">
+              <label for="extra">Other folders</label>
+              <p class="hint">More places where the helper may search PDFs, text, code and images, in every chat. It reads nothing outside these folders, and no hidden files. What it reads goes to its provider, and its reports are saved and synced with the chat.</p>
+              <ul id="extra-list"></ul>
+              <div class="field">
+                <input id="extra" placeholder="~/papers" autocomplete="off" spellcheck="false" />
+                <button class="primary">Add</button>
+              </div>
+              <p id="extra-state" class="hint" role="status"></p>
             </form>
           </section>
           <section id="settings-sync" role="tabpanel" aria-labelledby="tab-sync">

@@ -6,11 +6,13 @@ import { drawMath } from "./math";
 
 export interface Usage { prompt_tokens: number; completion_tokens: number; context: number; limit: number; cost: number | null }
 interface Network { name: string; address: string }
-type News = { kind: "connected" } | { kind: "page"; id: string; picture: string } | { kind: "ended"; reason: string };
+type News = { kind: "connected" } | { kind: "page"; id: string; picture: string; note: string } | { kind: "ended"; reason: string };
 
 export interface Paper {
   id: string;
   picture: string;
+  /** What was written under the photo on the phone. */
+  note: string;
   text: string;
   usage: Usage | null;
   reading: boolean;
@@ -36,7 +38,9 @@ let host: Window<Desk>;
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const dialog = $<HTMLDialogElement>("pair");
 
+/** The chat that a code is shown for, or that a device sends its pages to. */
 let paired: Desk | null = null;
+/** A device has really opened the link. Until then the chat isn't shown as paired. */
 let connected = false;
 const kept = new Set<Desk>();
 
@@ -72,7 +76,7 @@ function button(text: string, action: () => void) {
 /** Why the pages of a chat can't be sent yet, if they can't. */
 export function notReady(chat: Desk) {
   if (chat.papers.some((p) => p.reading)) return "A handwritten page is still being read.";
-  if (chat.papers.some((p) => !p.text.trim())) return "A handwritten page has no text. Read it again, type it yourself, or remove it.";
+  if (chat.papers.some((p) => !p.text.trim() && !p.note.trim())) return "A handwritten page has no text. Read it again, type it yourself, or remove it.";
   return null;
 }
 
@@ -85,12 +89,16 @@ export function drawPapers(chat: Desk) {
 
 export function drawPairing(chat: Desk) {
   const open = $("pair-open");
-  const waiting = paired && paired !== chat && paired.papers.length > 0;
-  open.textContent = waiting ? "Page waiting" : paired === chat ? "Paired" : "Handwriting";
-  open.toggleAttribute("data-on", waiting || paired === chat);
+  const here = connected && paired === chat;
+  const waiting = connected && paired !== chat && paired!.papers.length > 0;
+  open.textContent = waiting ? "Page waiting" : here ? "Paired" : "Handwriting";
+  open.toggleAttribute("data-on", waiting || here);
 }
 
-function paper(chat: Desk, id: string, picture: string): Paper {
+/** What a page adds to the message. */
+export const words = (page: Paper) => [page.note.trim(), page.text.trim()].filter(Boolean).join("\n\n");
+
+function paper(chat: Desk, id: string, picture: string, note: string): Paper {
   const node = element("section", "paper");
   const image = document.createElement("img");
   image.src = picture;
@@ -110,6 +118,13 @@ function paper(chat: Desk, id: string, picture: string): Paper {
     drawPapers(host.current());
     drawPairing(host.current());
   }));
+  if (note) {
+    const line = document.createElement("input");
+    line.value = note;
+    line.setAttribute("aria-label", "Your message with this page");
+    line.oninput = () => { made.note = line.value; };
+    side.append(line);
+  }
   side.append(shown, field, row);
   node.append(image, side);
 
@@ -122,7 +137,7 @@ function paper(chat: Desk, id: string, picture: string): Paper {
     drawMath(shown);
   };
   const made: Paper = {
-    id, picture, text: "", usage: null, reading: false, error: null, node,
+    id, picture, note, text: "", usage: null, reading: false, error: null, node,
     update() {
       if (field.value !== made.text) field.value = made.text;
       field.disabled = again.disabled = made.reading;
@@ -165,10 +180,10 @@ async function read(chat: Desk, paper: Paper) {
   host.settled(chat);
 }
 
-function receive(id: string, picture: string) {
+function receive(id: string, picture: string, note: string) {
   if (!paired) return;
   const chat = paired;
-  const made = paper(chat, id, picture);
+  const made = paper(chat, id, picture, note);
   // The same page again, corrected on the tablet, takes the place of the first one.
   const old = chat.papers.findIndex((p) => p.id === id);
   if (old >= 0) {
@@ -187,7 +202,7 @@ function receive(id: string, picture: string) {
 function drawDialog(problem = "") {
   const here = paired === host.current();
   const state = $("pair-state");
-  state.textContent = problem || (!paired ? "" : !here ? `Your device is paired with “${host.title(paired)}”.` : connected ? "Connected. What you send from there appears in this chat. Another device can use the same code." : "Scan this code with a tablet to write, or with a phone to photograph paper. It must be on the same network as this computer.");
+  state.textContent = problem || (!paired ? "" : !here ? `Your device is paired with “${host.title(paired)}”.` : connected ? "Connected. What you send from there appears in this chat. Another device can use the same code." : "Waiting for a tablet, to write, or a phone, to photograph paper. It must be on the same network as this computer.");
   state.toggleAttribute("data-error", !!problem);
   if (paired && !here && !problem) {
     const other = paired;
@@ -198,15 +213,16 @@ function drawDialog(problem = "") {
       drawDialog();
     }));
   }
-  $("pair-code").hidden = $("pair-link").hidden = !paired || !here;
-  $("pair-stop").hidden = !paired;
+  $("pair-code").hidden = $("pair-ways").hidden = !paired || !here;
+  $("pair-stop").hidden = !connected;
+  $("pair-close").textContent = paired && !connected ? "Cancel" : "Close";
 }
 
 async function connect(network: Network) {
+  connected = false;
   const { link, code } = await invoke<{ link: string; code: string }>("pair", { network });
   $("pair-code").innerHTML = code; // drawn by the Rust side
   $("pair-link").textContent = link;
-  connected = false;
   paired = host.current();
   kept.add(paired);
 }
@@ -214,7 +230,7 @@ async function connect(network: Network) {
 async function openDialog() {
   drawDialog();
   dialog.showModal();
-  if (paired) return;
+  if (paired) return void invoke("seek_devices", { on: true });
   try {
     const all = await invoke<Network[]>("networks");
     if (!all.length) throw "This computer isn't on a private network. Connect it to the same Wi-Fi as the tablet, or to a hotspot. Public addresses aren't used, because others could reach them.";
@@ -229,6 +245,8 @@ async function openDialog() {
         paired = null; // the old pairing has ended too
         problem = String(e);
       }
+      // Closed before the code was ready.
+      if (!dialog.open) return codeGone();
       drawDialog(problem);
       drawPairing(host.current());
     };
@@ -237,6 +255,14 @@ async function openDialog() {
   } catch (e) {
     drawDialog(String(e));
   }
+}
+
+/** The code is gone: no new devices, and without any there is nothing to keep listening for. */
+function codeGone() {
+  if (!paired) return;
+  if (connected) return void invoke("seek_devices", { on: false });
+  invoke("unpair");
+  end();
 }
 
 function end(reason = "") {
@@ -255,11 +281,23 @@ export async function startHandwriting<C extends Desk>(window: Window<C>) {
     end();
     dialog.close();
   };
+  dialog.addEventListener("close", () => {
+    dialog.removeAttribute("data-joined");
+    codeGone();
+  });
   dialog.onclick = (event) => { if (event.target === dialog) dialog.close(); };
   await listen<News>("companion", ({ payload }) => {
-    if (payload.kind === "page") return receive(payload.id, payload.picture);
+    if (payload.kind === "page") return receive(payload.id, payload.picture, payload.note);
     if (payload.kind === "ended") return end(payload.reason);
+    if (!paired) return; // given up meanwhile
     connected = true;
-    if (dialog.open) drawDialog();
+    drawPairing(host.current());
+    if (!dialog.open) return;
+    // Shown for a moment, then out of the way.
+    dialog.toggleAttribute("data-joined", true);
+    drawDialog();
+    setTimeout(() => {
+      if (dialog.hasAttribute("data-joined")) dialog.close();
+    }, 1600);
   });
 }

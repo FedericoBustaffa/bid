@@ -62,10 +62,15 @@ impl<'a> Easel<'a> {
         Self { made: Vec::new(), last, test: Box::new(test), sent_back: false, broken: 0 }
     }
 
+    /// Another job, with as many tries as the first.
+    pub fn start_again(&mut self) {
+        (self.broken, self.sent_back) = (0, false);
+    }
+
     pub fn tools() -> Vec<Value> {
         vec![tool(
             "show_visual",
-            "Show the student a figure, an animation or an interactive demo, in a panel next to the chat.",
+            "Show a figure, an animation or an interactive demo, in a panel next to the chat.",
             json!({
                 "title": { "type": "string", "description": "A short title" },
                 "code": { "type": "string", "description": "Either one <svg> element, or HTML with inline <style> and <script>. Complete, without external files" },
@@ -113,7 +118,7 @@ impl<'a> Easel<'a> {
     /// How to make visuals, and the last one, for the tutor's instructions.
     pub fn context(&self) -> String {
         let mut out = RULES.to_string();
-        if let Some(Visual { title, code, .. }) = &self.last {
+        if let Some(Visual { title, code, .. }) = self.made.last().or(self.last.as_ref()) {
             let _ = write!(out, "\nThe last visual the student has, \"{title}\". To change it, call the tool with the whole new code:\n\n{code}\n");
         }
         out

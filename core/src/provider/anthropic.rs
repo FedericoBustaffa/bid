@@ -10,7 +10,17 @@ pub(super) fn request(model: &str, effort: Option<&str>, system: &str, history: 
     // Empty messages are refused; a reply that failed at once is one.
     let messages: Vec<Value> = history
         .iter()
-        .map(|m| (role(m), content(&m.text, &m.pictures)))
+        .map(|m| {
+            let mut parts = content(&m.text, &m.pictures);
+            if let Some(aside) = m.aside() {
+                // What comes next changes with each message, and what came before doesn't.
+                if let Some(last) = parts.last_mut() {
+                    last["cache_control"] = json!({ "type": "ephemeral" });
+                }
+                parts.push(json!({ "type": "text", "text": aside }));
+            }
+            (role(m), parts)
+        })
         .filter(|(_, content)| !content.is_empty())
         .map(|(role, content)| json!({ "role": role, "content": content }))
         .collect();

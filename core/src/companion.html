@@ -1,53 +1,147 @@
 <!doctype html>
 <html lang="en">
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#000000">
 <title>Break It Down</title>
 <style>
-  * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #77797d; font: 16px system-ui, sans-serif; user-select: none; -webkit-user-select: none; touch-action: none; }
-  body { display: flex; flex-direction: column; }
-  nav { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px; background: #fff; align-items: center; }
-  button { font: inherit; padding: 8px 14px; border: 1px solid #bbb; border-radius: 8px; background: #fff; color: #111; }
-  button[aria-pressed=true] { background: #276b3d; color: #fff; }
-  #state[data-wrong] { color: #a5281b; }
-  #state { font-size: 13px; color: #444; flex: 1 1 100%; min-height: 1.3em; }
+  :root { --accent: #7fc894; --on-accent: #0b2212; --raised: #1c1c1c; --line: #2a2a2a; --ease: cubic-bezier(.2, .8, .2, 1); }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color: #eee; font: 16px system-ui, sans-serif; user-select: none; -webkit-user-select: none; touch-action: none; }
+  body { display: flex; flex-direction: column; height: 100dvh; position: relative; }
   [hidden] { display: none !important; }
-  #status { padding-top: 0; }
-  .swap { margin-left: auto; }
-  #photo-tools button { padding: 12px 20px; }
-  #pick { padding: 12px 20px; border: 1px solid #bbb; border-radius: 8px; }
+  button { font: inherit; color: inherit; border: 0; background: none; padding: 0; cursor: pointer; transition: transform .12s, background-color .15s, opacity .2s; }
+  button:active { transform: scale(.92); }
+  button:disabled { opacity: .4; }
+  svg { display: block; width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .round { width: 52px; height: 52px; flex: none; border-radius: 50%; display: grid; place-items: center; background: rgb(40 40 40 / .75); }
+  .round[aria-pressed=true] { background: #fff; color: #111; }
+  .go { background: var(--accent); color: var(--on-accent); }
+
+  /* Writing */
+  #write-tools { display: flex; gap: 6px; padding: 8px max(10px, env(safe-area-inset-left)); background: #000; overflow-x: auto; }
+  #write-tools button { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-radius: 10px; background: var(--raised); font-size: 15px; white-space: nowrap; }
+  #write-tools svg { width: 20px; height: 20px; }
+  #write-tools button[aria-pressed=true] { background: #3a3a3a; box-shadow: inset 0 -3px var(--accent); }
+  #write-tools .go { background: var(--accent); }
+  #write-tools .space { flex: 1; }
+  main { flex: 1; min-height: 0; position: relative; animation: appear .25s ease-out; }
+  main canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
+
+  /* White, like the page it uncovers, so it needs an edge to be seen there. */
+  #ring { position: absolute; left: 0; top: 0; border-radius: 50%; background: rgb(255 255 255 / .6); border: 2px solid #fff; box-shadow: 0 0 0 1.5px #555, 0 1px 8px rgb(0 0 0 / .35); opacity: 0; transition: opacity .15s; pointer-events: none; }
+  #ring.on { opacity: 1; }
+  #size { position: absolute; left: max(88px, env(safe-area-inset-left)); top: 66px; z-index: 4; display: flex; align-items: center; gap: 12px; padding: 12px 18px; border-radius: 14px; background: rgb(28 28 28 / .95); box-shadow: 0 4px 24px rgb(0 0 0 / .5); animation: appear .2s ease-out; }
+  #size i { flex: none; border-radius: 50%; background: #fff; }
+  #size input { width: min(46vw, 220px); height: 28px; margin: 0; accent-color: var(--accent); }
+
+  /* Taking a photo */
+  #camera { flex: 1; min-height: 0; position: relative; overflow: hidden; background: #000; }
+  #camera video, #camera canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #camera video { object-fit: cover; opacity: 0; transition: opacity .3s; }
+  #camera video.on { opacity: 1; }
+  #camera canvas { object-fit: contain; animation: taken .3s var(--ease); }
+  #flash { position: absolute; inset: 0; background: #fff; opacity: 0; pointer-events: none; }
+  .foot { position: absolute; left: 0; right: 0; bottom: 0; padding: 40px 24px calc(24px + env(safe-area-inset-bottom)); background: linear-gradient(transparent, rgb(0 0 0 / .65)); animation: up .3s var(--ease); }
+  #aiming { display: flex; justify-content: center; align-items: center; gap: 44px; }
+  #shoot { width: 78px; height: 78px; flex: none; border-radius: 50%; border: 4px solid #fff; display: grid; place-items: center; }
+  #shoot::before { content: ""; width: 60px; height: 60px; border-radius: 50%; background: #fff; transition: transform .12s; }
+  #shoot:active { transform: none; }
+  #shoot:active::before { transform: scale(.85); }
+  #shoot:disabled { opacity: .35; }
+  #review { display: flex; align-items: flex-end; gap: 6px; padding: 40px 10px calc(10px + env(safe-area-inset-bottom)); }
+  #note { flex: 1; min-width: 0; max-height: 7.5em; padding: 14px 18px; border: 0; border-radius: 26px; background: rgb(40 40 40 / .92); color: #fff; font: inherit; line-height: 24px; resize: none; outline: none; user-select: text; -webkit-user-select: text; touch-action: pan-y; }
+  #note::placeholder { color: #a5a5a5; }
+  #camera.cropping canvas { inset: 28px 28px 128px; width: calc(100% - 56px); height: calc(100% - 156px); animation: none; }
+  #crop { position: absolute; left: 0; top: 0; box-shadow: 0 0 0 9999px rgb(0 0 0 / .6); border: 1px solid #fff; touch-action: none; cursor: move;
+    background: linear-gradient(#fff4, #fff4) 33.3% 0 / 1px 100% no-repeat, linear-gradient(#fff4, #fff4) 66.6% 0 / 1px 100% no-repeat, linear-gradient(#fff4, #fff4) 0 33.3% / 100% 1px no-repeat, linear-gradient(#fff4, #fff4) 0 66.6% / 100% 1px no-repeat; }
+  #crop i { position: absolute; width: 26px; height: 26px; border: solid var(--accent); border-width: 5px 0 0 5px; border-radius: 6px 0 0 0; pointer-events: none; }
+  #crop i:nth-child(1) { left: -4px; top: -4px; }
+  #crop i:nth-child(2) { right: -4px; top: -4px; transform: rotate(90deg); }
+  #crop i:nth-child(3) { right: -4px; bottom: -4px; transform: rotate(180deg); }
+  #crop i:nth-child(4) { left: -4px; bottom: -4px; transform: rotate(270deg); }
+  /* Fingers also take the frame from just outside it. */
+  #crop::after { content: ""; position: absolute; inset: -24px; }
+  #cutting { display: flex; justify-content: space-between; align-items: center; background: none; z-index: 1; }
+  #cutting span { font-size: 14px; color: #bbb; }
+  #pick { position: absolute; top: 45%; left: 50%; transform: translate(-50%, -50%); padding: 16px 24px; border-radius: 12px; background: var(--accent); color: var(--on-accent); font-weight: 600; }
   #pick input { position: absolute; opacity: 0; width: 1px; height: 1px; }
-  #camera { flex: 1; min-height: 0; background: #242424; }
-  #camera video, #camera canvas { position: static; width: 100%; height: 100%; object-fit: contain; }
-  main { flex: 1; min-height: 0; position: relative; }
-  canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
+
+  /* What happened */
+  #status { position: absolute; left: 50%; top: calc(14px + env(safe-area-inset-top)); transform: translate(-50%, -80px); width: max-content; max-width: min(92vw, 34rem); display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-radius: 14px; background: rgb(28 28 28 / .95); box-shadow: 0 4px 24px rgb(0 0 0 / .5); font-size: 14px; line-height: 1.4; opacity: 0; pointer-events: none; transition: transform .3s var(--ease), opacity .3s; z-index: 5; }
+  #status.on { transform: translate(-50%, 0); opacity: 1; }
+  body:not([data-photo]) #status { top: 76px; }
+  #status[data-wrong] { box-shadow: inset 4px 0 #ef8a7a, 0 4px 24px rgb(0 0 0 / .5); }
+  #scan { flex: none; padding: 8px 12px; border-radius: 8px; background: var(--accent); color: var(--on-accent); font-weight: 600; pointer-events: auto; }
+  #done { position: absolute; top: 50%; left: 50%; width: 96px; height: 96px; margin: -48px; border-radius: 50%; display: grid; place-items: center; background: var(--accent); color: var(--on-accent); opacity: 0; transform: scale(.5); pointer-events: none; z-index: 6; }
+  #done svg { width: 52px; height: 52px; stroke-width: 2.5; stroke-dasharray: 24; stroke-dashoffset: 24; }
+  #done.on { animation: done 1.1s var(--ease); }
+  #done.on svg { animation: tick .35s .12s ease-out forwards; }
+  .busy svg { animation: spin .8s linear infinite; }
+
+  @keyframes appear { from { opacity: 0; } }
+  @keyframes up { from { opacity: 0; transform: translateY(24px); } }
+  @keyframes taken { from { transform: scale(1.04); } }
+  @keyframes tick { to { stroke-dashoffset: 0; } }
+  @keyframes spin { to { transform: rotate(1turn); } }
+  @keyframes done { 0% { opacity: 0; transform: scale(.5); } 20%, 70% { opacity: 1; transform: scale(1); } 100% { opacity: 0; transform: scale(1.15); } }
+  @media (prefers-reduced-motion: reduce) { *, ::before { animation-duration: .01s !important; transition-duration: .01s !important; } #done.on { animation-duration: 1.1s !important; } }
 </style>
 <nav id="write-tools">
-  <button id="eraser" aria-pressed="false">Eraser</button><button id="whole">Whole page</button><button id="undo">Undo</button><button id="clear">New page</button><button id="send">Send</button>
-  <button class="swap">Photo</button>
+  <button id="pen" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="m4 20 1-4L16.5 4.5a2 2 0 0 1 3 3L8 19z"/></svg>Pen</button>
+  <button id="eraser" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M8 20 3.6 15.6a2 2 0 0 1 0-2.8l8.8-8.8a2 2 0 0 1 2.8 0l4.8 4.8a2 2 0 0 1 0 2.8L11.6 20zM8 8.4l7.6 7.6M8 20h12"/></svg>Eraser</button>
+  <button id="undo"><svg viewBox="0 0 24 24"><path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3"/></svg>Undo</button>
+  <button id="redo"><svg viewBox="0 0 24 24"><path d="m15 14 5-5-5-5M20 9H10a6 6 0 0 0 0 12h3"/></svg>Redo</button>
+  <button id="whole"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>Fit</button>
+  <button id="clear"><svg viewBox="0 0 24 24"><path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8zM14 3v5h5M12 12v6M9 15h6"/></svg>New page</button>
+  <span class="space"></span>
+  <button class="swap"><svg viewBox="0 0 24 24"><path d="M4 7h3l2-3h6l2 3h3a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1z"/><circle cx="12" cy="13" r="4"/></svg>Photo</button>
+  <button id="send" class="go"><svg viewBox="0 0 24 24"><path d="M4 12 20 4l-5 16-3.5-6.5z"/></svg>Send</button>
 </nav>
-<nav id="photo-tools" hidden>
-  <button id="shoot">Take photo</button><button id="again" hidden>Again</button><button id="send-photo" hidden>Send</button>
-  <label id="pick" hidden>Take a photo <input type="file" accept="image/*" capture="environment"></label>
-  <button class="swap">Write</button>
-</nav>
-<nav id="status"><div id="state">Write with the pen. One finger moves the page, two zoom.</div>
-</nav>
+<label id="size" hidden><i style="width: 8px; height: 8px"></i><input type="range" min="10" max="160" step="2" aria-label="Size of the eraser"><i style="width: 22px; height: 22px"></i></label>
 <main></main>
-<section id="camera" hidden><video playsinline muted></video><canvas hidden></canvas></section>
+<section id="camera" hidden>
+  <video playsinline muted></video><canvas hidden></canvas><div id="flash"></div>
+  <label id="pick" hidden>Take a photo <input type="file" accept="image/*" capture="environment"></label>
+  <div id="aiming" class="foot">
+    <button class="swap round" aria-label="Write instead"><svg viewBox="0 0 24 24"><path d="m4 20 1-4L16.5 4.5a2 2 0 0 1 3 3L8 19z"/></svg></button>
+    <button id="shoot" aria-label="Take the photo" disabled></button>
+    <button id="torch" class="round" aria-label="Light" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M13 2 5 14h6l-1 8 8-12h-6z"/></svg></button>
+  </div>
+  <div id="crop" hidden><i></i><i></i><i></i><i></i></div>
+  <div id="cutting" class="foot" hidden>
+    <button id="uncut" class="round" aria-label="Leave it as it was"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+    <span>Drag the edges</span>
+    <button id="cut" class="round go" aria-label="Crop"><svg viewBox="0 0 24 24"><path d="m5 12.5 5 5L19.5 7"/></svg></button>
+  </div>
+  <div id="review" class="foot" hidden>
+    <button id="again" class="round" aria-label="Take it again"><svg viewBox="0 0 24 24"><path d="M4 4v6h6M4.5 10a8 8 0 1 1-.5 4"/></svg></button>
+    <button id="crop-open" class="round" aria-label="Crop"><svg viewBox="0 0 24 24"><path d="M6 2v14a2 2 0 0 0 2 2h14M2 6h14a2 2 0 0 1 2 2v14"/></svg></button>
+    <textarea id="note" rows="1" maxlength="2000" placeholder="Add a message…" aria-label="Message"></textarea>
+    <button id="send-photo" class="round go" aria-label="Send"><svg viewBox="0 0 24 24"><path d="M4 12 20 4l-5 16-3.5-6.5z"/></svg></button>
+  </div>
+</section>
+<div id="status" role="status"><span id="state"></span><button id="scan" hidden>Scan</button></div>
+<div id="done" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m5 12.5 5 5L19.5 7"/></svg></div>
 <script>
+const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const $ = (id) => document.getElementById(id);
 const room = document.querySelector("main"), INK = "#111", WIDTH = 0.0022, TALL = 297 / 210;
 let erasing = false, strokes = [], stroke = null, active = null;
 let canvas, ink, box;
 // Where the page is, in screen pixels from the canvas corner. `width` is the zoom.
 let view = null, fit = 1;
-let id, cleared = null;
+let id;
+// How the page was before each change, for Undo. Strokes are never changed once drawn, only replaced.
+let past = [];
+// What Undo took back, for Redo, until something else is done. `before` gives it back if that came to nothing.
+let ahead = [], before = [];
+const page = () => ({ id, strokes: strokes.slice() });
+const remember = () => { past.push(page()); if (past.length > 200) past.shift(); before = ahead; ahead = []; };
 
 function layout() {
   canvas = document.createElement("canvas");
-  room.replaceChildren(canvas);
+  room.replaceChildren(canvas, ring);
   box = canvas.getBoundingClientRect();
   canvas.width = Math.round(box.width * devicePixelRatio);
   canvas.height = Math.round(box.height * devicePixelRatio);
@@ -84,7 +178,7 @@ function drawAll(to, v) {
 const pixels = () => { const r = devicePixelRatio; return { width: view.width * r, x: view.x * r, y: view.y * r }; };
 function redraw() {
   const v = pixels();
-  ink.fillStyle = "#77797d";
+  ink.fillStyle = "#161616";
   ink.fillRect(0, 0, canvas.width, canvas.height);
   ink.fillStyle = "#fff";
   ink.fillRect(v.x, v.y, v.width, v.width * TALL);
@@ -162,6 +256,9 @@ function listen() {
     active = e.pointerId;
     canvas.setPointerCapture(active);
     stroke = [];
+    remember();
+    wiped = null;
+    ringAt(e);
     if (!wiping(e)) strokes.push(stroke);
     move(e);
   };
@@ -170,6 +267,7 @@ function listen() {
     const parts = e.getCoalescedEvents?.() ?? [];
     const points = (parts.length ? parts : [e]).map(place);
     if (wiping(e)) return wipe(points);
+    if (wiped) return; // the pen's eraser was let go halfway
     waiting.push(...points);
     drawing ||= requestAnimationFrame(() => {
       drawing = 0;
@@ -180,6 +278,7 @@ function listen() {
     if (e.pointerType === "touch") finger(e);
     else {
       if (e.pointerType === "pen") penNear(e); // also when it only hovers
+      ringAt(e);
       move(e);
     }
   };
@@ -191,21 +290,72 @@ function listen() {
     settle();
     active = null;
     penLast = e.timeStamp;
+    // Nothing was erased, so there is nothing to undo.
+    if (past.at(-1)?.strokes.length === strokes.length && past.at(-1).strokes.every((s, i) => s === strokes[i])) {
+      past.pop();
+      ahead = before;
+    }
     keep();
   };
+  canvas.onpointerleave = () => ring.classList.remove("on");
   canvas.onpointerup = canvas.onpointercancel = end;
   canvas.oncontextmenu = (e) => e.preventDefault();
 }
 
 const wiping = (e) => erasing || (e.buttons & 32) !== 0; // the pen's own eraser
-function wipe(points) {
-  const before = strokes.length;
-  strokes = strokes.filter((s) => !s.some((a) => points.some((b) => Math.hypot(a[0] - b[0], a[1] - b[1]) < 0.012 * fit / view.width)));
-  if (strokes.length !== before) redraw();
+const ring = document.createElement("div");
+ring.id = "ring";
+/** Across, in screen pixels: zooming in makes it finer on the page. */
+let size = Math.min(160, Math.max(10, +localStorage.eraser || 36)), wiped = null;
+function ringAt(e) {
+  const on = wiping(e);
+  ring.classList.toggle("on", on);
+  if (!on) return;
+  ring.style.width = ring.style.height = `${size}px`;
+  ring.style.transform = `translate(${e.clientX - box.left - size / 2}px, ${e.clientY - box.top - size / 2}px)`;
 }
+/** Takes away every stroke that the circle touches, all along its way since the last time. */
+function wipe(points) {
+  const reach = size / 2 / view.width, before = strokes.length;
+  for (const to of points) {
+    const from = wiped ?? to;
+    wiped = to;
+    strokes = strokes.filter((s) => !touched(s, from, to, reach));
+  }
+  if (strokes.length !== before) show();
+}
+/** How far a point is from the line between two others. */
+function away(p, a, b) {
+  const x = b[0] - a[0], y = b[1] - a[1], long = x * x + y * y;
+  const part = long ? Math.max(0, Math.min(1, ((p[0] - a[0]) * x + (p[1] - a[1]) * y) / long)) : 0;
+  return Math.hypot(p[0] - a[0] - x * part, p[1] - a[1] - y * part);
+}
+/** Which side of a line a point is on. */
+const side = (a, b, p) => Math.sign((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]));
+function touched(s, from, to, reach) {
+  return s.some((b, i) => {
+    const a = s[Math.max(0, i - 1)];
+    if (Math.min(away(b, from, to), away(from, a, b), away(to, a, b)) < reach) return true;
+    // Both quick: they can cross with every end far away.
+    return side(a, b, from) * side(a, b, to) < 0 && side(from, to, a) * side(from, to, b) < 0;
+  });
+}
+const slider = $("size").querySelector("input");
+slider.value = size;
+slider.oninput = () => {
+  size = +slider.value;
+  try { localStorage.eraser = size; } catch { /* not kept */ }
+  // Shown in the middle while it changes.
+  ring.style.width = ring.style.height = `${size}px`;
+  ring.style.transform = `translate(${(box.width - size) / 2}px, ${(box.height - size) / 2}px)`;
+  ring.classList.add("on");
+};
+slider.onchange = () => ring.classList.remove("on");
 
+const tools = () => { $("undo").disabled = !past.length && !strokes.length; $("redo").disabled = !ahead.length; };
 /** The page stays on this tablet until the next one, in case the browser closes it. */
 function keep() {
+  tools();
   try {
     localStorage.page = JSON.stringify({ id, strokes: strokes.map((s) => s.map((p) => p.map((n) => +n.toFixed(4)))) });
   } catch { /* full or not allowed: the page still works */ }
@@ -216,25 +366,75 @@ function start() {
     if (kept.strokes.every((s) => s.every((p) => p.length === 3 && p.every(Number.isFinite)))) ({ id, strokes } = kept);
   } catch { /* nothing kept */ }
   id ??= crypto.randomUUID();
+  tools();
 }
-const say = (text, wrong = false) => { $("state").textContent = text; $("state").toggleAttribute("data-wrong", wrong); };
+let fading = 0;
+/** What is wrong stays in view, the rest goes away. */
+function say(text, wrong = false) {
+  $("state").textContent = text;
+  $("status").toggleAttribute("data-wrong", wrong);
+  $("status").classList.add("on");
+  clearTimeout(fading);
+  if (!wrong) fading = setTimeout(() => $("status").classList.remove("on"), 4000);
+}
+function done() {
+  $("done").classList.remove("on");
+  void $("done").offsetWidth; // starts it over
+  $("done").classList.add("on");
+}
 const LOST = "Not paired with the computer. Your page is kept here: pair again and scan the new code to send it.";
 
-$("eraser").onclick = () => { erasing = !erasing; $("eraser").setAttribute("aria-pressed", erasing); };
-$("whole").onclick = () => { view = null; layout(); };
+function pickTool(eraser) {
+  erasing = eraser;
+  $("eraser").setAttribute("aria-pressed", erasing);
+  $("pen").setAttribute("aria-pressed", !erasing);
+  $("size").hidden = true;
+  ring.classList.remove("on");
+}
+$("pen").onclick = () => pickTool(false);
+// Its size is asked for by pressing it again.
+$("eraser").onclick = () => {
+  if (erasing) $("size").hidden = !$("size").hidden;
+  else pickTool(true);
+};
+// Anything else done meanwhile puts the size away.
+addEventListener("pointerdown", (e) => { if (!e.target.closest("#size, #eraser")) $("size").hidden = true; }, true);
+$("whole").onclick = () => {
+  if (view.width === fit) { view = null; return layout(); }
+  // Glides to the whole page.
+  const from = { ...view }, to = { width: fit, x: (box.width - fit) / 2, y: (box.height - fit * TALL) / 2 }, began = performance.now();
+  const step = (now) => {
+    if (active !== null || fingers.size) return; // taken in hand meanwhile
+    const part = still ? 1 : Math.min(1, Math.max(0, now - began) / 250), eased = 1 - (1 - part) ** 3;
+    for (const k of ["width", "x", "y"]) view[k] = from[k] + (to[k] - from[k]) * eased;
+    redraw();
+    if (part < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+};
 $("undo").onclick = () => {
-  if (!strokes.length && cleared) [{ id, strokes }, cleared] = [cleared, null]; // also a new page
-  else strokes.pop();
+  if (active !== null || !(past.length || strokes.length)) return;
+  ahead.push(page());
+  if (past.length) ({ id, strokes } = past.pop()); // also what was erased, and a new page
+  else strokes = strokes.slice(0, -1); // from before the page was opened again
+  redraw();
+  keep();
+};
+$("redo").onclick = () => {
+  if (active !== null || !ahead.length) return;
+  past.push(page());
+  ({ id, strokes } = ahead.pop());
   redraw();
   keep();
 };
 $("clear").onclick = () => {
   if (!strokes.length) return;
-  cleared = { id, strokes };
+  remember();
   strokes = [];
   id = crypto.randomUUID();
   redraw();
   keep();
+  if (!still) canvas.animate([{ transform: "translateX(60px)", opacity: 0 }, {}], { duration: 260, easing: "cubic-bezier(.2, .8, .2, 1)" });
   say("New page. Undo brings the last one back.");
 };
 /** Only the part with ink, so that small writing stays readable. */
@@ -258,18 +458,25 @@ $("send").onclick = async () => {
   const body = await picture();
   if (!body) return say("The page is empty.");
   $("send").disabled = true;
-  say("Sending…");
+  $("send").classList.add("busy");
   try {
     const answer = await fetch(`${location.pathname}?${id}`, { method: "POST", body, signal: AbortSignal.timeout(20000) });
-    if (answer.ok) say("Sent. Check on the computer that it was read correctly. If you change this page and send it again, it replaces the first one.");
-    else say(answer.status === 404 ? LOST : `Not sent (${answer.status}).`, true);
+    if (answer.ok) {
+      done();
+      say("Sent. Check on the computer that it was read correctly. If you change this page and send it again, it replaces the first one.");
+    } else say(answer.status === 404 ? LOST : `Not sent (${answer.status}).`, true);
   } catch { say(LOST, true); }
+  $("send").classList.remove("busy");
   $("send").disabled = false;
 };
+// The Android app shows this page too, and can scan the next code by itself.
+const APP = navigator.userAgent.includes("BreakItDown/");
+$("scan").onclick = () => { location.href = "breakitdown:scan"; };
 let lost = false;
 async function check() {
   if (document.hidden) return;
   const ok = await fetch(location.pathname, { method: "HEAD", signal: AbortSignal.timeout(8000) }).then((a) => a.ok, () => false);
+  $("scan").hidden = ok || !APP;
   if (ok === lost) say(ok ? "Paired." : photo ? UNPAIRED : LOST, !ok);
   lost = !ok;
 }
@@ -278,7 +485,7 @@ addEventListener("visibilitychange", check);
 addEventListener("resize", () => { if (active === null && !photo) layout(); });
 
 // Photos, for the phone. The picture goes from the camera to the computer and is never a file here.
-const camera = $("camera"), video = camera.querySelector("video"), shot = camera.querySelector("canvas");
+const camera = $("camera"), video = camera.querySelector("video"), shot = camera.querySelector("canvas"), note = $("note");
 const UNPAIRED = "Not paired with the computer. Pair again and scan the new code.";
 const SIDE = 2000;
 let photo = false, live = null, asked = 0;
@@ -287,12 +494,96 @@ function dark() {
   asked++;
   live?.getTracks().forEach((t) => t.stop());
   live = video.srcObject = null;
+  video.classList.remove("on");
 }
-const wipeShot = () => { shot.width = shot.height = 0; };
+const wipeShot = () => {
+  shot.width = shot.height = 0;
+  full = null;
+  camera.classList.remove("cropping");
+  $("crop").hidden = $("cutting").hidden = true;
+};
+
+/** The photo before it was cropped, so that cropping again can also bring back what was left out. */
+let full = null;
+/** What is kept of it, in parts of its sides. */
+let frame = null, kept = null;
+const paint = (from, x, y, w, h) => {
+  shot.width = Math.max(1, Math.round(w));
+  shot.height = Math.max(1, Math.round(h));
+  shot.getContext("2d", { alpha: false }).drawImage(from, x, y, w, h, 0, 0, shot.width, shot.height);
+};
+/** Where the photo is on the screen: it is centred in its canvas, which may be wider or taller. */
+function lying() {
+  const all = shot.getBoundingClientRect(), out = camera.getBoundingClientRect(), scale = Math.min(all.width / shot.width, all.height / shot.height);
+  const [w, h] = [shot.width * scale, shot.height * scale];
+  return { x: all.left - out.left + (all.width - w) / 2, y: all.top - out.top + (all.height - h) / 2, w, h };
+}
+function drawFrame() {
+  const at = lying(), to = $("crop").style;
+  to.transform = `translate(${at.x + frame.x * at.w}px, ${at.y + frame.y * at.h}px)`;
+  to.width = `${frame.w * at.w}px`;
+  to.height = `${frame.h * at.h}px`;
+}
+function cropping(on) {
+  camera.classList.toggle("cropping", on);
+  $("crop").hidden = $("cutting").hidden = !on;
+  $("review").hidden = on;
+}
+$("crop-open").onclick = () => {
+  note.blur();
+  if (!full) {
+    full = document.createElement("canvas");
+    full.width = shot.width;
+    full.height = shot.height;
+    full.getContext("2d", { alpha: false }).drawImage(shot, 0, 0);
+    kept = { x: 0, y: 0, w: 1, h: 1 };
+  }
+  frame = { ...kept };
+  paint(full, 0, 0, full.width, full.height);
+  cropping(true);
+  drawFrame();
+};
+function cut(to) {
+  kept = to;
+  paint(full, to.x * full.width, to.y * full.height, to.w * full.width, to.h * full.height);
+  cropping(false);
+}
+$("cut").onclick = () => cut(frame);
+$("uncut").onclick = () => cut(kept);
+{
+  let drag = null;
+  const box = $("crop");
+  box.onpointerdown = (e) => {
+    if (drag) return;
+    box.setPointerCapture(e.pointerId);
+    const r = box.getBoundingClientRect();
+    // Near an edge it moves that edge, near a corner two, and inside the whole frame.
+    const near = (p, a, b) => { const reach = Math.min(32, (b - a) / 4); return p < a + reach ? -1 : p > b - reach ? 1 : 0; };
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, side: near(e.clientX, r.left, r.right), end: near(e.clientY, r.top, r.bottom), from: { ...frame } };
+  };
+  box.onpointermove = (e) => {
+    if (e.pointerId !== drag?.id) return;
+    const at = lying(), limit = (v, a, b) => Math.min(b, Math.max(a, v));
+    const move = (by, where, start, size, long) => {
+      const least = Math.min(size, 48 / long), stop = start + size;
+      if (where < 0) { const a = limit(start + by, 0, stop - least); return [a, stop - a]; }
+      if (where > 0) return [start, limit(stop + by, start + least, 1) - start];
+      return [drag.side || drag.end ? start : limit(start + by, 0, 1 - size), size];
+    };
+    [frame.x, frame.w] = move((e.clientX - drag.x) / at.w, drag.side, drag.from.x, drag.from.w, at.w);
+    [frame.y, frame.h] = move((e.clientY - drag.y) / at.h, drag.end, drag.from.y, drag.from.h, at.h);
+    drawFrame();
+  };
+  box.onpointerup = box.onpointercancel = (e) => { if (e.pointerId === drag?.id) drag = null; };
+}
+addEventListener("resize", () => { if (!$("crop").hidden) drawFrame(); });
 function stage(taken) {
-  video.hidden = taken;
-  shot.hidden = $("again").hidden = $("send-photo").hidden = !taken;
-  $("shoot").hidden = taken || !live;
+  shot.hidden = $("review").hidden = !taken;
+  $("aiming").hidden = taken;
+  $("shoot").disabled = !live;
+  // Kept in its place, so that the button in the middle stays there.
+  $("torch").style.visibility = live?.getVideoTracks()[0]?.getCapabilities?.().torch ? "" : "hidden";
+  $("torch").setAttribute("aria-pressed", false);
 }
 async function aim() {
   dark();
@@ -304,6 +595,7 @@ async function aim() {
     if (mine !== asked) return stream.getTracks().forEach((t) => t.stop()); // closed meanwhile
     live = video.srcObject = stream;
     await video.play();
+    video.classList.add("on");
     $("pick").hidden = true;
   } catch (e) {
     if (mine !== asked) return;
@@ -313,45 +605,84 @@ async function aim() {
   }
   stage(false);
 }
+$("torch").onclick = async () => {
+  const on = $("torch").getAttribute("aria-pressed") !== "true";
+  try {
+    await live.getVideoTracks()[0].applyConstraints({ advanced: [{ torch: on }] });
+    $("torch").setAttribute("aria-pressed", on);
+  } catch { say("The light can't be used now."); }
+};
 /** Keeps the picture as pixels only: no file, and no place or time in it. */
-function freeze(source, wide, high) {
+function freeze(source, x, y, wide, high) {
   const part = Math.min(1, SIDE / Math.max(wide, high));
   shot.width = Math.round(wide * part);
   shot.height = Math.round(high * part);
-  shot.getContext("2d", { alpha: false }).drawImage(source, 0, 0, shot.width, shot.height);
+  shot.getContext("2d", { alpha: false }).drawImage(source, x, y, wide, high, 0, 0, shot.width, shot.height);
   dark();
   stage(true);
-  say("Is it sharp and complete?");
 }
-$("shoot").onclick = () => { if (video.videoWidth) freeze(video, video.videoWidth, video.videoHeight); };
-$("again").onclick = () => { say("Fill the picture with the page."); aim(); };
+$("shoot").onclick = () => {
+  const [wide, high] = [video.videoWidth, video.videoHeight];
+  if (!wide) return;
+  $("flash").animate([{ opacity: .9 }, { opacity: 0 }], { duration: 250, easing: "ease-out" });
+  // The video fills the screen, so its edges are out of view: what is seen is what is taken.
+  const scale = Math.max(camera.clientWidth / wide, camera.clientHeight / high);
+  const [w, h] = [Math.min(wide, camera.clientWidth / scale), Math.min(high, camera.clientHeight / scale)];
+  freeze(video, (wide - w) / 2, (high - h) / 2, w, h);
+};
+$("again").onclick = () => aim();
 $("pick").querySelector("input").onchange = async (e) => {
   const file = e.target.files[0];
   e.target.value = "";
   if (!file) return;
   try {
     const picture = await createImageBitmap(file);
-    freeze(picture, picture.width, picture.height);
+    $("pick").hidden = true;
+    freeze(picture, 0, 0, picture.width, picture.height);
   } catch { say("This picture can't be opened.", true); }
 };
+note.oninput = () => {
+  note.style.height = "auto";
+  note.style.height = `${note.scrollHeight}px`;
+};
 $("send-photo").onclick = async () => {
-  const buttons = [$("send-photo"), $("again")];
+  const buttons = [$("send-photo"), $("again"), $("crop-open"), note];
   buttons.forEach((b) => (b.disabled = true));
-  say("Sending…");
+  $("send-photo").classList.add("busy");
   try {
     const body = await new Promise((done) => shot.toBlob(done, "image/jpeg", 0.88));
-    const answer = await fetch(`${location.pathname}?${crypto.randomUUID()}`, { method: "POST", body, signal: AbortSignal.timeout(30000) });
+    // Headers can't hold every letter, so it travels as base64.
+    const words = btoa(String.fromCharCode(...new TextEncoder().encode(note.value.trim())));
+    const answer = await fetch(`${location.pathname}?${crypto.randomUUID()}`, { method: "POST", body, headers: { "x-note": words }, signal: AbortSignal.timeout(30000) });
     if (answer.ok) {
+      note.value = "";
+      note.oninput();
+      note.blur();
+      await shot.animate([{}, { transform: "translateY(-60%) scale(.3)", opacity: 0 }], { duration: 320, easing: "cubic-bezier(.5, 0, .9, .4)" }).finished;
+      done();
       say("Sent. Check on the computer that it was read correctly.");
       aim();
     } else say(answer.status === 404 ? UNPAIRED : `Not sent (${answer.status}).`, true);
   } catch { say(UNPAIRED, true); }
+  $("send-photo").classList.remove("busy");
   buttons.forEach((b) => (b.disabled = false));
+};
+/** The app's back button. False if there is nothing to go back from. */
+window.stepBack = () => {
+  if (!photo || shot.hidden || $("send-photo").disabled) return false;
+  if (!$("crop").hidden) {
+    cut(kept);
+    return true;
+  }
+  aim();
+  return true;
 };
 function swap(to) {
   photo = to;
+  document.body.toggleAttribute("data-photo", photo);
   $("write-tools").hidden = room.hidden = photo;
-  $("photo-tools").hidden = camera.hidden = !photo;
+  camera.hidden = !photo;
+  $("size").hidden = true;
   say(photo ? "Fill the picture with the page." : "Write with the pen. One finger moves the page, two zoom.");
   if (photo) aim();
   else {

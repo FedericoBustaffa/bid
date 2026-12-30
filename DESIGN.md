@@ -125,20 +125,36 @@ bid-data/
 ## 6. Features
 
 - **Math:** parsed as math and rendered with KaTeX. No visible dollar signs.
-- **Visuals** (built): in any session the tutor can write a figure, an animation or an
-  interactive demo, as SVG or HTML, shown in a panel next to the chat. No generated video.
+- **Visuals** (built): in any session the tutor can have a figure, an animation or an
+  interactive demo made, as SVG or HTML, shown in a panel next to the chat. No generated video.
   The app first tries it out unseen, moves its sliders and presses its buttons, and sends
-  errors, cut off or overlapping labels back to the tutor. That finds broken visuals, not
+  errors, cut off or overlapping labels back to the helper that wrote it. That finds broken visuals, not
   wrong ones. Its code runs in a sealed frame: it can't reach the app, files or the network,
   and loops that never end are stopped. The code is saved with the session, and synced. Save
   writes a still figure as SVG, anything else as HTML, in the downloads folder.
-- **Code** (built): in lessons and exams the tutor can set an exercise, and a small Python
+- **Code** (built): in lessons and exams the tutor can give an exercise, and a small Python
   editor opens below its reply. The app runs the tutor's solution to get the expected
   results, then counts the tests the student's code passes, some of them hidden. All code,
   the tutor's too, runs isolated: no personal files, no network, limited time and memory.
   Linux does it with bubblewrap, Windows with bubblewrap inside WSL, macOS with its own
   sandbox. Where that is missing nothing runs, and the app says what to install.
-- **Course material** (built): in lessons, exams and note reviews the tutor searches the PDFs of one folder,
+- **Three models** (built): the tutor's talks, teaches and judges. A helper searches files, and
+  makes visuals and coding exercises. A vision model reads handwriting, figures and scans.
+  Settings has the ones new chats start with, and each chat can change its own. Where one isn't
+  chosen, the tutor's model does its work.
+  - The tutor writes a brief, and the helper works in a context of its own. Only a short report
+    comes back, so what it reads never fills the chat. The tutor gives it the formulas and
+    numbers, since a cheaper model gets those wrong more often, and can redo a job itself.
+  - Exam exercises stay with the tutor's model, since they decide a result.
+  - While it works, a line above the message box says on what, for how long and with which model.
+    Then the reply keeps what was done, with its report, sources and cost. In exams it doesn't
+    say what the job is about.
+  - Files: it reads the course folder, the vault and other folders added in Settings, on each
+    device. Never anything else, hidden files or links, and it can't write. No web search yet.
+- **Reusing the prompt** (built): what changes with each message, such as the learner memory and
+  the lesson's state, goes after the chat, so that providers charge less for all that came
+  before. Claude has to be asked to do so, also through OpenRouter.
+- **Course material** (built): in lessons, exams and note reviews the tutor uses the PDFs of one folder,
   chosen on each device, or works from the files linked to the session with a fuzzy finder. It reads their text, and looks at pages as pictures for figures
   and formulas. The app only reads, and only inside that folder. Each reply shows the
   pages it read, and a click opens them. The text is taken once and cached on the device.
@@ -148,7 +164,7 @@ bid-data/
   The tutor's solutions are saved with the session, and synced, but not shown in the app.
   What was recorded appears at the end.
 - **Note review** (built): you pick one note from the vault, whose folder is chosen on
-  each device. Only that note is opened, again at each message so your edits are seen,
+  each device. The tutor gets that note, again at each message so your edits are seen,
   and the app has no way to change it. Its text isn't saved in the session, but the
   tutor's replies may quote it. Reviews don't write in the learner memory.
 - **Plan** (built): in a new lesson the tutor proposes a plan, drawn as a dependency graph in
@@ -156,14 +172,14 @@ bid-data/
   that wasn't shown first. A lesson on a known topic starts with that topic's graph.
 - **Lesson map** (built): an overlay with the lesson's topic, the status of each concept
   and the current one highlighted.
-- **Handwriting** (built, Android app not yet): **Handwriting** in a chat shows a QR code.
+- **Handwriting** (built): **Handwriting** in a chat shows a QR code.
   The tablet or phone that scans it can send pages to that chat.
   - Devices (agreed): an Android tablet with its pen, an Android phone.
-  - Reading: a page is transcribed by the chat's model, mistakes included. The student fixes
+  - Reading: a page is transcribed by the chat's vision model, mistakes included. The student fixes
     what was misread, next to the picture, and then sends it. The tutor gets the text and,
     with that message only, the picture. Only the text is saved and synced.
   - Network (agreed): only devices on the same private network, never through the internet.
-    The app listens on one address, port 8443, only while paired, with a new secret link each
+    The app listens on one address, port 8443, only while the code is shown or paired, with a new secret link each
     time, always encrypted. Pairing ends by hand, after an hour without use, when the
     network changes, or with the app. Public addresses are refused. Where the Wi-Fi keeps
     devices apart, as universities often do, a hotspot replaces it.
@@ -171,11 +187,24 @@ bid-data/
     it. Touches are ignored while the pen is near. The page stays on the tablet until the next
     one. In the tablet's browser a plain canvas adds about 3 ms; faster canvases and
     predicted ink felt the same (`prototypes/ink`).
-  - Phone: the same link opens the camera inside the page. The photo goes from there to the
+  - Eraser: a white circle, whose size can be chosen, takes away each stroke it touches. Undo
+    brings it back, and Redo repeats it.
+  - Phone: the same link opens the camera inside the page. It fills the screen, like a camera
+    app. The photo can be cropped, and have a few words with it, which are shown next to it on the computer. The photo goes from there to the
     computer, without its place and time, and is never a file on the phone. If the browser
     can't show the camera, the phone's camera app is used, which may keep a copy.
-  - Next: a small Android app for the tablet that knows the computer's certificate, because
-    the browser warns about it.
+  - Android app (built, `android/`): it scans the same code, which
+    also carries the certificate's fingerprint, and shows the same page without the browser's
+    warning. The browser stays as the other way in.
+  - Firewalls: they often drop connections to the computer, so for the app it is the computer
+    that connects. While the code is shown it tries port 8444 on the 254 addresses next to its
+    own, and the page's requests travel, encrypted as before, over the connections it opened.
+    The browser can't wait for a connection, so with it port 8443 must be open.
+  - Paired: only once a device has opened the link. Closing the code before that ends it.
+- **Dictation** (built): the microphone is recorded by the Rust side, since web views don't offer it on
+  every system, and Deepgram's `nova-3` writes it down with the student's own key. Nothing is
+  recorded until the button is pressed, the sound is never saved to disk, and each request opts out
+  of training. The text goes in the message box, to be checked.
 - **Antigravity** (built): a Google AI plan through the person's own `agy`, over the Agent Client
   Protocol, with the tutor's tools served to it by MCP. Anything else it asks to do is refused.
 - **ChatGPT plan** (built): OpenAI's sign-in for open-source and local apps, as a provider of its
@@ -184,7 +213,7 @@ bid-data/
   through its Responses API without storing chats there, Anthropic through its Messages API. The
   last two don't report prices, so the app has their price lists of December 2026. Each chat keeps
   the provider, model and thinking level of its last reply and can switch at any time; new chats
-  start with the last model picked. Subscriptions where allowed;
+  start with the models chosen in Settings. Subscriptions where allowed;
   third-party apps can't use Claude Pro or Max logins.
 
 ## 7. Technology (proposed)

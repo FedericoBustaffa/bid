@@ -3,12 +3,13 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { closeKnowledge, onOpenSession, onStudy, openKnowledge, refreshKnowledge } from "./knowledge";
 import { exercisePanel, type Exercise } from "./exercise";
-import { drawPairing, drawPapers, forgetChat, keptChat, notReady, startHandwriting, type Paper, type Usage } from "./handwriting";
+import { drawPairing, drawPapers, forgetChat, keptChat, notReady, startHandwriting, words, type Paper, type Usage } from "./handwriting";
 import { startDropdowns } from "./dropdown";
+import { startVoice, type VoiceKey } from "./voice";
 import { listFonts, startLook } from "./look";
 import { command, nameKeys } from "./keys";
 import { MapView, type Topic } from "./map";
-import { fadeWords, fly, follower } from "./motion";
+import { animateDialogs, fadeWords, fly, follower } from "./motion";
 import { drawMath } from "./math";
 import { closeVisual, showVisual, tryOut, visualShown, type Visual } from "./visual";
 
@@ -20,14 +21,23 @@ interface Progress { reached: number; total: number; finished: boolean }
 interface Recorded { html: string; entries: string[]; undone: boolean }
 interface Plan { topic: Topic; current: string | null; proposed: boolean }
 interface Hit extends Summary { message: string | null; around: string }
-interface Shown { id: string; source: string; editable: boolean; role: "user" | "assistant"; html: string; provider: Provider | null; model: string | null; effort: string | null; usage: Usage | null; incomplete: string | null; lesson: string | null; note: string | null; files: string[]; exam: Progress | null; exercise: Exercise | null; visuals: Visual[]; records: Recorded[]; plan: Plan | null; pages: PageRef[] }
+interface Shown { id: string; source: string; editable: boolean; role: "user" | "assistant"; html: string; provider: Provider | null; model: string | null; effort: string | null; usage: Usage | null; incomplete: string | null; lesson: string | null; note: string | null; files: string[]; exam: Progress | null; exercise: Exercise | null; visuals: Visual[]; records: Recorded[]; plan: Plan | null; pages: PageRef[]; roles: Roles | null; jobs: Job[] }
 type Provider = "openrouter" | "google" | "openai" | "anthropic" | "chatgpt" | "antigravity";
 interface Choice { provider: Provider; model: string; effort?: string | null }
+/** The models next to the tutor's. Without one, the tutor's does its work. */
+interface Roles { helper?: Choice | null; vision?: Choice | null }
+type Role = "tutor" | "helper" | "vision";
+type Defaults = Choice & Roles;
+type JobKind = "research" | "visual" | "exercise" | "look";
+/** Something the helper did for a reply. */
+interface Job { kind: JobKind; title: string; html: string; failed: boolean; provider: Provider; model: string; usage: Usage | null; sight: Usage | null; seconds: number; pages: PageRef[]; files: string[] }
+/** What the helper is doing now. */
+interface Work { job: JobKind; title: string; model: string; step: string; since: number }
 interface Model { provider: Provider; id: string; name: string; price: [number, number] | null; efforts: string[]; default_effort: string | null; tools: boolean; vision: boolean; context: number | null }
 interface KeyState { provider: Provider; name: string; saved: boolean; variable: string | null; error: string | null; account: string | null }
-interface Start { sessions: Summary[]; choice: Choice; keys: KeyState[]; repository: string | null }
+interface Start { sessions: Summary[]; choice: Defaults; keys: KeyState[]; repository: string | null }
 interface SyncState { running: boolean; error: string | null; received: boolean }
-type Update = { kind: "started"; session: string; messages: Shown[] } | { kind: "text"; html: string } | { kind: "try"; visual: Visual };
+type Update = { kind: "started"; session: string; messages: Shown[] } | { kind: "text"; html: string } | { kind: "try"; visual: Visual } | ({ kind: "working" } & Omit<Work, "since">) | { kind: "worked"; job: Job };
 interface Outcome { messages: Shown[]; error: string | null }
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -39,11 +49,13 @@ const modelsDialog = $<HTMLDialogElement>("models");
 const settingsDialog = $<HTMLDialogElement>("settings");
 
 /** What a chat shows: its messages, the reply arriving now, and its last error. */
-interface Chat { id: string | null; messages: Shown[]; live: string | null; error: string | null; choice: Choice; /** In lessons, the topic's id or "". */ lesson: string | null; /** In reviews, the note's path. */ note: string | null; /** Course files linked to the session. */ files: string[]; exam: boolean; /** Handwritten pages not sent yet. */ papers: Paper[]; /** When each word of the arriving reply started to show. */ times?: number[]; /** The message being edited, and its new text. */ edit: { id: string; text: string } | null }
+interface Chat { id: string | null; messages: Shown[]; live: string | null; error: string | null; choice: Choice; roles: Roles; /** While the helper works for the arriving reply, and what it has done. */ work: Work | null; done: Job[]; /** In lessons, the topic's id or "". */ lesson: string | null; /** In reviews, the note's path. */ note: string | null; /** Course files linked to the session. */ files: string[]; exam: boolean; /** Handwritten pages not sent yet. */ papers: Paper[]; /** When each word of the arriving reply started to show. */ times?: number[]; /** The message being edited, and its new text. */ edit: { id: string; text: string } | null }
 
-/** What new chats start with: the last model picked. */
-let preferred: Choice = { provider: "openrouter", model: "" };
-const blank = (lesson: string | null = null, note: string | null = null, exam = false): Chat => ({ id: null, messages: [], live: null, error: null, choice: preferred, lesson, note, files: [], exam, papers: [], edit: null });
+/** What new chats start with. */
+let preferred: Defaults = { provider: "openrouter", model: "" };
+const tutorOf = ({ provider, model, effort }: Defaults): Choice => ({ provider, model, effort });
+const rolesOf = ({ helper, vision }: Roles): Roles => ({ helper: helper ?? null, vision: vision ?? null });
+const blank = (lesson: string | null = null, note: string | null = null, exam = false): Chat => ({ id: null, messages: [], live: null, error: null, choice: tutorOf(preferred), roles: rolesOf(preferred), work: null, done: [], lesson, note, files: [], exam, papers: [], edit: null });
 let chat = blank();
 /** Chats with a reply on its way, which go on while another one is open. */
 const busy = new Map<string, Chat>();
@@ -79,6 +91,7 @@ function draw() {
       for (const code of node.querySelectorAll("pre")) copyable(code);
       if (m.plan) node.append(planView(m.plan, i === chat.messages.length - 1 && chat.live === null));
       if (m.visuals.length) node.append(visualList(m.visuals));
+      if (m.jobs.length) node.append(jobList(m.jobs));
       if (m.pages.length) node.append(pageList(m.pages));
       if (m.records.length) node.append(recordList(m.records));
       if (m.role === "assistant") {
@@ -242,18 +255,62 @@ function drawLive() {
   const node = document.getElementById("live");
   if (!node || chat.live === null) return;
   const follow = following.on || nearBottom();
-  const reply = chat.live ? body(chat.live) : element("p", "waiting", "Thinking…");
+  const reply = chat.live ? body(chat.live) : element("p", "waiting", chat.work ? "Waiting for the helper…" : "Thinking…");
   if (chat.live) fadeWords(reply, (chat.times ??= []));
-  node.replaceChildren(reply);
+  node.replaceChildren(...(chat.done.length ? [jobList(chat.done)] : []), reply);
   if (follow) following.go();
 }
 
+const doing: Record<JobKind, string> = { research: "searching your files", visual: "making a visual", exercise: "writing an exercise", look: "looking at pages" };
+const did: Record<JobKind, string> = { research: "Searched your files", visual: "Made a visual", exercise: "Wrote an exercise", look: "Looked at pages" };
+const didNot: Record<JobKind, string> = { research: "Couldn't search your files", visual: "Couldn't make a visual", exercise: "Couldn't write an exercise", look: "Couldn't look at pages" };
+
+/** Above the message box, so that it is in view wherever the chat is scrolled to, until the job is done. */
+function drawWork() {
+  const { work } = chat;
+  $("working").hidden = !work;
+  if (!work) return;
+  const seconds = Math.floor((Date.now() - work.since) / 1000);
+  $("working-who").textContent = `${work.job === "look" ? "Vision" : "Helper"} is ${doing[work.job]}: ${work.title}`;
+  $("working-step").textContent = `${work.step}…`;
+  $("working-time").textContent = `${seconds} s · ${nameOf(work.model)}`;
+}
+setInterval(() => { if (chat.work) drawWork(); }, 1000);
+
+/** What the helper did, one line each. A search opens to show its report and sources. */
+function jobList(jobs: Job[]) {
+  const all = element("div", "jobs");
+  all.append(...jobs.map((job) => {
+    const cost = [job.usage, job.sight].reduce((s, u) => s + (u?.cost ?? 0), 0);
+    const about = [`${job.seconds} s`, nameOf(job.model), cost ? money(cost) : ""].filter(Boolean).join(" · ");
+    const line = [element("span", "", `${(job.failed ? didNot : did)[job.kind]}: ${job.title}`), element("small", "", about)];
+    if (!job.html) {
+      const row = element("p", "job");
+      row.append(...line);
+      return row;
+    }
+    const box = element("details", "job");
+    box.toggleAttribute("data-failed", job.failed);
+    const summary = element("summary", "");
+    summary.append(...line);
+    box.append(summary, body(job.html));
+    if (job.pages.length) box.append(pageList(job.pages));
+    if (job.files.length) box.append(element("p", "hint", `Opened ${job.files.join(", ")}`));
+    return box;
+  }));
+  return all;
+}
+
 function drawState() {
+  drawWork();
   const running = chat.live !== null;
   sendButton.textContent = running ? "Stop" : "Send";
   $("error").textContent = chat.error ?? "";
   $("error").hidden = !chat.error;
-  for (const item of $("sessions").querySelectorAll("li")) item.toggleAttribute("data-open", item.dataset.id === chat.id);
+  for (const item of $("sessions").querySelectorAll("li")) {
+    item.toggleAttribute("data-open", item.dataset.id === chat.id);
+    item.toggleAttribute("data-busy", busy.has(item.dataset.id!));
+  }
 }
 
 /** A button for each visual of a reply. */
@@ -503,13 +560,15 @@ searchBox.onkeydown = async (event) => {
 
 /** Hidden or not is remembered on this device. */
 function showSidebar(show: boolean) {
-  document.querySelector("nav")!.hidden = !show;
+  document.querySelector("nav")!.toggleAttribute("data-closed", !show);
   for (const button of document.querySelectorAll(".nav-toggle")) button.setAttribute("aria-expanded", String(show));
   localStorage.setItem("sidebar", show ? "" : "hidden");
 }
-const sidebarShown = () => !document.querySelector("nav")!.hidden;
+const sidebarShown = () => !document.querySelector("nav")!.hasAttribute("data-closed");
 for (const button of document.querySelectorAll<HTMLElement>(".nav-toggle")) button.onclick = () => showSidebar(!sidebarShown());
 showSidebar(localStorage.getItem("sidebar") !== "hidden");
+// Only from now on: at startup the sidebar is simply there or not.
+requestAnimationFrame(() => requestAnimationFrame(() => document.body.classList.add("moving")));
 
 /** The window has no frame of its own, so its buttons are drawn here. */
 const frame = getCurrentWindow();
@@ -534,6 +593,7 @@ async function open(id: string, message: string | null = null) {
     try {
       opened.messages = await invoke<Shown[]>("open_session", { session: id });
       opened.choice = lastUsed(opened.messages) ?? opened.choice;
+      opened.roles = lastRoles(opened.messages) ?? opened.roles;
       opened.lesson = opened.messages.at(-1)?.lesson ?? null;
       opened.note = opened.messages.at(-1)?.note ?? null;
       opened.exam = !!opened.messages.at(-1)?.exam;
@@ -560,13 +620,15 @@ async function send(message: string | null, code: string | null = null, papers: 
   }
   target.live = "";
   target.times = [];
+  target.work = null;
+  target.done = [];
   target.error = null;
   // Where the message leaves from, measured before the box empties.
   const from = edit ? null : input.getBoundingClientRect();
   const typed = message;
   if (message !== null) {
     if (!edit) setInput("");
-    message = [message, ...papers.map((p) => p.text.trim())].filter(Boolean).join("\n\n");
+    message = [message, ...papers.map(words)].filter(Boolean).join("\n\n");
   }
   drawState();
 
@@ -577,6 +639,20 @@ async function send(message: string | null, code: string | null = null, papers: 
     if (update.kind === "try") {
       const { visual } = update;
       tryOut(visual).then((trial) => invoke("visual_tried", { visual: visual.id, trial })).catch(fail);
+      return;
+    }
+    if (update.kind === "working" || update.kind === "worked") {
+      if (update.kind === "worked") {
+        target.work = null;
+        target.done.push(update.job);
+      } else {
+        const { job, title, model, step } = update;
+        target.work = { job, title, model, step, since: target.work?.since ?? Date.now() };
+      }
+      if (chat === target) {
+        drawWork();
+        if (update.kind === "worked" || !target.live) drawLive();
+      }
       return;
     }
     if (update.kind === "started") {
@@ -603,6 +679,7 @@ async function send(message: string | null, code: string | null = null, papers: 
     outcome = await invoke<Outcome>("send", {
       session: target.id,
       choice: target.choice,
+      roles: target.roles,
       ask: { message, edit, code, lesson: target.lesson, note: target.note, exam: target.exam, files: target.files, vision: currentModel()?.vision ?? false, tools: currentModel()?.tools ?? false, pictures: papers.map((p) => p.picture), usage: total(papers) },
       updates,
     });
@@ -610,6 +687,7 @@ async function send(message: string | null, code: string | null = null, papers: 
     target.error = String(e);
   }
   target.live = null;
+  target.work = null;
   if (target.id) busy.delete(target.id);
   if (outcome) {
     target.messages = outcome.messages;
@@ -644,11 +722,21 @@ function fail(e: unknown) {
 
 function setInput(text: string) {
   input.value = text;
-  input.style.height = "auto";
-  input.style.height = `${input.scrollHeight + input.offsetHeight - input.clientHeight}px`; // with its border
+  fitInput();
 }
+/** One line, as the style sheet says, until the text needs more. Empty, the hint would be measured instead. */
+function fitInput() {
+  input.style.height = "";
+  if (input.value && input.scrollHeight > input.clientHeight + 1) input.style.height = `${input.scrollHeight + input.offsetHeight - input.clientHeight}px`; // with its border
+}
+// Another width breaks the lines elsewhere.
+let inputWidth = 0;
+new ResizeObserver(() => {
+  if (input.clientWidth === inputWidth) return;
+  inputWidth = input.clientWidth;
+  fitInput();
+}).observe(input);
 
-const isChosen = (m: Model) => m.id === chat.choice.model && m.provider === chat.choice.provider;
 
 /** To read course files, and in lessons to record what was learned. */
 const needsTools = (c: Chat) => c.lesson !== null || c.note !== null || c.exam;
@@ -662,8 +750,21 @@ function lastUsed(messages: Shown[]): Choice | null {
   return last ? { provider: last.provider!, model: last.model!, effort: last.effort } : null;
 }
 
+/** And with the helpers it had then. */
+function lastRoles(messages: Shown[]): Roles | null {
+  const last = messages.findLast((m) => m.roles)?.roles;
+  return last ? rolesOf(last) : null;
+}
+
+/** A model's name, where its list has been loaded. */
+const nameOf = (model: string) => [...models.values()].flat().find((m) => m.id === model)?.name ?? model;
+
 function drawChoice() {
   const { provider, model } = chat.choice;
+  for (const role of ["helper", "vision"] as const) {
+    const own = chat.roles[role];
+    $(`${role}-model`).textContent = `${role === "helper" ? "Helper" : "Vision"}: ${own ? nameOf(own.model) : "same model"}`;
+  }
   const known = currentModel();
   const name = known?.name ?? model;
   $("model").textContent = `${providerNames[provider]} · ${name}`;
@@ -675,6 +776,10 @@ function drawChoice() {
   if (!known) return;
   // Another model may not have the level picked before.
   if (chat.choice.effort && !known.efforts.includes(chat.choice.effort)) chat.choice = { ...chat.choice, effort: null };
+  drawEfforts(select, known, chat.choice.effort);
+}
+
+function drawEfforts(select: HTMLSelectElement, known: Model, effort?: string | null) {
   const standard = known.default_effort ? `default (${effortName(known.default_effort)})` : "default";
   // The closed list says what the levels are for; the open one needs only their names.
   const level = (name: string, value: string) => {
@@ -683,14 +788,28 @@ function drawChoice() {
     return option;
   };
   select.replaceChildren(level(standard, ""), ...known.efforts.map((e) => level(effortName(e), e)));
-  select.value = chat.choice.effort ?? "";
+  select.value = effort && known.efforts.includes(effort) ? effort : "";
 }
 
 const count = (n: number) => n.toLocaleString("en", { notation: n < 10_000 ? "standard" : "compact", maximumFractionDigits: 1 });
 
 /** The bar at the bottom: what this chat used and cost, and how full the model's context is. */
 function drawUsage() {
-  const used = chat.messages.map((m) => m.usage).filter((u) => u !== null);
+  const spent: { role: Role; provider: Provider | null; usage: Usage }[] = [];
+  const spend = (role: Role, provider: Provider | null, usage: Usage | null) => { if (usage) spent.push({ role, provider, usage }); };
+  chat.messages.forEach((m, i) => {
+    if (m.role === "user") {
+      // What reading its handwriting used.
+      const reply = chat.messages[i + 1];
+      return spend("vision", reply?.roles?.vision?.provider ?? reply?.provider ?? null, m.usage);
+    }
+    spend("tutor", m.provider, m.usage);
+    for (const job of m.jobs) {
+      spend(job.kind === "look" ? "vision" : "helper", job.provider, job.usage);
+      spend("vision", m.roles?.vision?.provider ?? m.provider, job.sight);
+    }
+  });
+  const used = spent.map((s) => s.usage);
   const sum = (of: (u: Usage) => number) => used.reduce((s, u) => s + of(u), 0);
   $("tokens").textContent = `${count(sum((u) => u.prompt_tokens))} in · ${count(sum((u) => u.completion_tokens))} out`;
 
@@ -709,58 +828,132 @@ function drawUsage() {
   ring.toggleAttribute("data-full", share > 0.8);
 
   // What a plan paid for has no price of its own.
-  const paid = chat.messages.filter((m) => m.usage && !(planName(m.provider) && m.usage.cost === null)).map((m) => m.usage!);
-  const covered = chat.messages.find((m) => m.usage && planName(m.provider) && m.usage.cost === null)?.provider;
+  const byPlan = (s: { provider: Provider | null; usage: Usage }) => !!planName(s.provider) && s.usage.cost === null;
+  const paid = spent.filter((s) => !byPlan(s)).map((s) => s.usage);
+  const covered = spent.find(byPlan)?.provider;
   const plan = planName(covered ?? (used.length ? null : chat.choice.provider));
   const priced = paid.filter((u) => u.cost !== null);
   // Some providers report no prices: say so rather than show too little as the total.
   const cost = priced.reduce((s, u) => s + u.cost!, 0);
-  const money = `$${cost.toFixed(cost && cost < 0.01 ? 4 : 2)}`;
-  const rest = priced.length === paid.length ? money : priced.length ? `${money} + unpriced` : "not reported";
+  const rest = priced.length === paid.length ? money(cost) : priced.length ? `${money(cost)} + unpriced` : "not reported";
   $("cost").textContent = !plan ? rest : paid.length ? `${rest} + ${plan}` : plan;
+
+  const each = (["tutor", "helper", "vision"] as const).flatMap((role) => {
+    const own = spent.filter((s) => s.role === role);
+    if (!own.length) return [];
+    const total = own.reduce((s, { usage }) => s + usage.prompt_tokens + usage.completion_tokens, 0);
+    const price = own.some((s) => s.usage.cost !== null) ? money(own.reduce((s, { usage }) => s + (usage.cost ?? 0), 0)) : planName(own[0].provider) || "price not reported";
+    return [`${role === "tutor" ? "Tutor" : role === "helper" ? "Helper" : "Vision"}: ${count(total)} tokens, ${price}`];
+  });
+  $("cost").parentElement!.title = ["Cost of this chat", ...each].join("\n");
 }
+
+const money = (cost: number) => `$${cost.toFixed(cost && cost < 0.01 ? 4 : 2)}`;
 
 const planName = (provider: Provider | null) =>
   provider === "chatgpt" ? "ChatGPT plan" : provider === "antigravity" ? "Antigravity plan" : "";
 
 const effortName = (effort: string) => ({ none: "off", xhigh: "very high" })[effort] ?? effort;
 
-/** Applies to this chat and to new ones. */
-async function choose(choice: Choice) {
-  chat.choice = choice;
+/** The model being picked, and whether for new chats rather than for this one. */
+let picking: { role: Role; standard: boolean } = { role: "tutor", standard: false };
+/** Providers that can be used now. */
+const connected = new Set<Provider>();
+const connect = (state: KeyState) => { if (state.saved || state.variable) connected.add(state.provider); else connected.delete(state.provider); };
+
+const pickedNow = (): Choice | null => {
+  const { role, standard } = picking;
+  if (role === "tutor") return standard ? tutorOf(preferred) : chat.choice;
+  return (standard ? preferred : chat.roles)[role] ?? null;
+};
+
+/** Applies to this chat only. */
+async function choose(role: Role, choice: Choice | null) {
+  if (role !== "tutor") chat.roles = { ...chat.roles, [role]: choice };
+  else if (choice) chat.choice = choice;
   chat.error = null;
   drawChoice();
   drawState();
-  preferred = chat.choice;
+  // The first model picked is also the standard one, until then set to something that can't be used.
+  if (role === "tutor" && choice && !connected.has(preferred.provider)) await setStandard(role, choice);
+}
+
+/** What new chats start with, and this one if it is new. */
+async function setStandard(role: Role, choice: Choice | null) {
+  const next: Defaults = role === "tutor" ? { ...preferred, effort: null, ...choice! } : { ...preferred, [role]: choice };
   try {
-    await invoke("set_choice", { choice: preferred });
+    await invoke("set_choice", { choice: next });
+    preferred = next;
+    $("models-state").textContent = "Saved. New chats start with this.";
   } catch (e) {
-    fail(e);
+    $("models-state").textContent = String(e);
   }
+  if (!chat.id && chat.live === null) {
+    if (role === "tutor") chat.choice = tutorOf(preferred);
+    else chat.roles = { ...chat.roles, [role]: choice };
+  }
+  drawStandard();
+  drawChoice();
+}
+
+function drawStandard() {
+  for (const role of ["tutor", "helper", "vision"] as const) {
+    const own = role === "tutor" ? tutorOf(preferred) : preferred[role];
+    $(`default-${role}`).textContent = own ? `${providerNames[own.provider]} · ${nameOf(own.model)}` : "Same as the tutor's";
+    const known = own && models.get(own.provider)?.find((m) => m.id === own.model);
+    const select = $<HTMLSelectElement>(`default-${role}-effort`);
+    select.hidden = !known?.efforts.length;
+    if (known) drawEfforts(select, known, own.effort);
+  }
+}
+
+async function pick(role: Role, standard: boolean) {
+  picking = { role, standard };
+  const name = { tutor: "Tutor's model", helper: "Helper's model", vision: "Vision model" }[role];
+  $("models-title").textContent = `${name} ${standard ? "for new chats" : "in this chat"}`;
+  $<HTMLInputElement>("model-search").value = "";
+  modelsDialog.showModal();
+  await showTab((pickedNow() ?? chat.choice).provider);
 }
 
 function drawModels() {
   const words = $<HTMLInputElement>("model-search").value.toLowerCase().split(/\s+/);
-  const list = (models.get(tab) ?? []).filter((m) => m.tools || !needsTools(chat));
+  const list = (models.get(tab) ?? []).filter((m) => picking.role === "vision" ? m.vision : m.tools || (picking.role === "tutor" && !picking.standard && !needsTools(chat)));
+  const now = pickedNow();
+  const use = (choice: Choice | null) => {
+    modelsDialog.close();
+    if (picking.standard) setStandard(picking.role, choice);
+    else choose(picking.role, choice);
+  };
   const found = list.filter((m) => words.every((w) => `${m.name} ${m.id}`.toLowerCase().includes(w)));
   const items = found.map((m) => {
     const item = document.createElement("li");
     const button = element("button", "", m.name);
     button.append(element("small", "", m.price ? m.price.map((p) => +p.toFixed(3)).join(" / ") : ""));
-    button.toggleAttribute("data-open", isChosen(m));
+    button.toggleAttribute("data-open", m.id === now?.model && m.provider === now.provider);
     button.onclick = () => {
-      modelsDialog.close();
-      choose({ provider: m.provider, model: m.id, effort: chat.choice.effort });
+      // The thinking level stays where the model has it.
+      const known = [now, preferred[picking.role as "helper"]].find((c) => c?.effort && (picking.role === "tutor" || (c.model === m.id && c.provider === m.provider)));
+      use({ provider: m.provider, model: m.id, effort: known?.effort && m.efforts.includes(known.effort) ? known.effort : null });
     };
     item.append(button);
     return item;
   });
+  if (picking.role !== "tutor" && !words.some(Boolean)) {
+    const item = document.createElement("li");
+    const button = element("button", "", "Same as the tutor's");
+    button.toggleAttribute("data-open", !now);
+    button.onclick = () => use(null);
+    item.append(button);
+    items.unshift(item);
+  }
   $("model-list").replaceChildren(...(items.length ? items : [element("li", "hint", "No model found")]));
 }
 
 async function loadModels(provider: Provider) {
   if (!models.has(provider)) models.set(provider, await invoke<Model[]>("models", { provider }));
   drawChoice();
+  drawStandard();
 }
 
 async function showTab(provider: Provider) {
@@ -795,8 +988,20 @@ function drawKeys(keys: KeyState[]) {
 }
 
 function keyForm(state: KeyState): HTMLElement {
+  connect(state);
   if (state.provider === "chatgpt") return planForm(state);
   if (state.provider === "antigravity") return antigravityForm(state);
+  return apiKeyForm(state, `key-${state.provider}`, async (key) => {
+    const next = await invoke<KeyState>("set_key", { provider: state.provider, key });
+    models.delete(state.provider); // the list depends on the key
+    return keyForm(next);
+  });
+}
+function voiceForm(state: VoiceKey): HTMLElement {
+  return apiKeyForm({ name: "Deepgram", ...state }, "key-deepgram", async (key) => voiceForm(await invoke<VoiceKey>("set_voice_key", { key })));
+}
+/** `replace` saves a key, or forgets it if empty, and gives the form that replaces this one. */
+function apiKeyForm(state: Pick<KeyState, "name" | "saved" | "variable" | "error">, id: string, replace: (key: string) => Promise<HTMLElement>): HTMLElement {
   const form = element("form", "key") as HTMLFormElement;
   const label = element("label", "", `${state.name} API key`) as HTMLLabelElement;
   const field = document.createElement("input");
@@ -804,7 +1009,7 @@ function keyForm(state: KeyState): HTMLElement {
   field.value = state.saved ? "*".repeat(32) : "";
   field.readOnly = state.saved;
   field.autocomplete = "off";
-  field.id = label.htmlFor = `key-${state.provider}`;
+  field.id = label.htmlFor = id;
   const save = element("button", "primary", "Save") as HTMLButtonElement;
   const remove = element("button", "", "Remove") as HTMLButtonElement;
   remove.type = "button";
@@ -818,8 +1023,7 @@ function keyForm(state: KeyState): HTMLElement {
     : "No key yet."));
   const store = async (key: string) => {
     try {
-      form.replaceWith(keyForm(await invoke<KeyState>("set_key", { provider: state.provider, key })));
-      models.delete(state.provider); // the list depends on the key
+      form.replaceWith(await replace(key));
     } catch (e) {
       note.textContent = String(e);
     }
@@ -835,6 +1039,7 @@ function keyForm(state: KeyState): HTMLElement {
 
 /** Signing in with a ChatGPT plan, in the place where the others take a key. */
 function planForm(state: KeyState, problem = ""): HTMLElement {
+  connect(state);
   const box = element("div", "key");
   const row = element("div", "field");
   const note = element("p", "hint", problem || state.error || (
@@ -882,6 +1087,7 @@ function planForm(state: KeyState, problem = ""): HTMLElement {
 
 /** A switch and the program's path: the sign-in is the program's own business. */
 function antigravityForm(state: KeyState): HTMLElement {
+  connect(state);
   const form = element("form", "key") as HTMLFormElement;
   const toggle = document.createElement("input");
   toggle.type = "checkbox";
@@ -950,8 +1156,9 @@ async function setRepository(address: string) {
 
 /** Shows what another device sent, without disturbing a reply on its way. */
 async function showReceived() {
-  preferred = await invoke<Choice>("current_choice");
-  if (!chat.id && chat.live === null) chat.choice = preferred;
+  preferred = await invoke<Defaults>("current_choice");
+  if (!chat.id && chat.live === null) [chat.choice, chat.roles] = [tutorOf(preferred), rolesOf(preferred)];
+  drawStandard();
   drawChoice();
   await refreshSessions();
   await refreshKnowledge();
@@ -966,6 +1173,7 @@ async function showReceived() {
   const [follow, top] = [nearBottom(), scroller.scrollTop];
   open.messages = messages;
   open.choice = lastUsed(messages) ?? open.choice;
+  open.roles = lastRoles(messages) ?? open.roles;
   draw();
   if (follow) toBottom();
   else scroller.scrollTop = top;
@@ -1131,12 +1339,17 @@ input.onkeydown = (event) => {
   event.preventDefault();
   if (chat.live === null) $<HTMLFormElement>("composer").requestSubmit();
 };
-$("effort").onchange = () => choose({ ...chat.choice, effort: $<HTMLSelectElement>("effort").value || null });
-$("model").onclick = () => {
-  $<HTMLInputElement>("model-search").value = "";
-  modelsDialog.showModal();
-  showTab(chat.choice.provider);
-};
+$("effort").onchange = () => choose("tutor", { ...chat.choice, effort: $<HTMLSelectElement>("effort").value || null });
+$("model").onclick = () => pick("tutor", false);
+$("helper-model").onclick = () => pick("helper", false);
+$("vision-model").onclick = () => pick("vision", false);
+for (const role of ["tutor", "helper", "vision"] as const) {
+  $(`default-${role}`).onclick = () => pick(role, true);
+  $(`default-${role}-effort`).onchange = () => {
+    const own = role === "tutor" ? tutorOf(preferred) : preferred[role];
+    if (own) setStandard(role, { ...own, effort: $<HTMLSelectElement>(`default-${role}-effort`).value || null });
+  };
+}
 $("model-search").oninput = drawModels;
 const places: Record<Place, string> = { course: "PDF", vault: "note" };
 function folderState(place: Place, { folder, files, error }: FolderState) {
@@ -1154,6 +1367,30 @@ for (const place of Object.keys(places) as Place[]) {
     }
   };
 }
+function drawFolders(folders: FolderState[]) {
+  $("extra-list").replaceChildren(...folders.map(({ folder, files, error }) => {
+    const item = element("li", "");
+    const remove = element("button", "", "Remove") as HTMLButtonElement;
+    remove.type = "button";
+    remove.onclick = () => changeFolders("remove_folder", folder);
+    item.append(element("span", "", folder), element("small", "hint", error ?? `${count(files)} file${files === 1 ? "" : "s"}`), remove);
+    return item;
+  }));
+}
+async function changeFolders(command: "add_folder" | "remove_folder", folder: string) {
+  try {
+    drawFolders(await invoke<FolderState[]>(command, { folder }));
+    $("extra-state").textContent = "";
+    if (command === "add_folder") $<HTMLInputElement>("extra").value = "";
+  } catch (e) {
+    $("extra-state").textContent = String(e);
+  }
+}
+$("extra-form").onsubmit = (event) => {
+  event.preventDefault();
+  const folder = $<HTMLInputElement>("extra").value.trim();
+  if (folder) changeFolders("add_folder", folder);
+};
 const settingsTabs = [...document.querySelectorAll<HTMLElement>("#settings-tabs button")];
 function showSettingsTab(shown: HTMLElement) {
   for (const tab of settingsTabs) {
@@ -1179,6 +1416,9 @@ function openSettings() {
   settingsDialog.showModal();
   settingsDialog.focus();
   listFonts().catch(fail);
+  $("models-state").textContent = "";
+  drawStandard();
+  invoke<FolderState[]>("extra_folders").then(drawFolders, (e) => { $("extra-state").textContent = String(e); });
   for (const place of Object.keys(places) as Place[]) {
     invoke<FolderState>("folder_state", { place }).then((s) => folderState(place, s), (e) => { $(`${place}-state`).textContent = String(e); });
   }
@@ -1234,8 +1474,28 @@ document.addEventListener("click", (event) => {
 
 nameKeys();
 startDropdowns();
+animateDialogs();
 startLook(() => setInput(input.value));
 try {
+  invoke<VoiceKey>("voice_key").then((state) => $("voice-key").replaceChildren(voiceForm(state)), fail);
+  await startVoice({
+    put(text) {
+      // Where the cursor was, apart from what is around it.
+      const [before, after] = [input.value.slice(0, input.selectionStart), input.value.slice(input.selectionEnd)];
+      const start = before + (before && !/\s$/.test(before) ? " " : "") + text;
+      setInput(start + (after && !/^\s/.test(after) ? " " : "") + after);
+      input.focus();
+      input.setSelectionRange(start.length, start.length);
+    },
+    ask() {
+      openSettings();
+      $("tab-providers").click();
+      const field = document.getElementById("key-deepgram");
+      field?.scrollIntoView({ block: "center" });
+      field?.focus();
+    },
+    fail,
+  });
   await startHandwriting<Chat>({
     current: () => chat,
     show(other) {
@@ -1252,10 +1512,11 @@ try {
       drawState();
     },
     reader(other) {
-      const model = modelOf(other);
-      if (model && !model.vision) return { problem: `${model.name} can't look at pictures. Choose another model and read it again, or type the text.` };
+      const reader = other.roles.vision ?? other.choice;
+      const model = models.get(reader.provider)?.find((m) => m.id === reader.model);
+      if (model && !model.vision) return { problem: `${model.name} can't look at pictures. Choose a vision model and read it again, or type the text.` };
       // Reading needs little thinking.
-      return { choice: model?.efforts.includes("low") ? { ...other.choice, effort: "low" } : other.choice };
+      return { choice: model?.efforts.includes("low") ? { ...reader, effort: "low" } : reader };
     },
   });
   await listen<SyncState>("sync", ({ payload }) => {
@@ -1263,7 +1524,8 @@ try {
     if (payload.received) showReceived().catch(fail);
   });
   const state = await invoke<Start>("start");
-  preferred = chat.choice = state.choice;
+  preferred = state.choice;
+  [chat.choice, chat.roles] = [tutorOf(preferred), rolesOf(preferred)];
   drawChoice();
   drawSessions(state.sessions);
   drawKeys(state.keys);

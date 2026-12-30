@@ -1,26 +1,32 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod microphone;
+
 use bid_core::{
     antigravity,
     chatgpt::{self, Access, Account},
     coding::{self, Exercise, Report, Workshop},
     companion::{self, Network, News, Pairing},
-    config::{self, Place, Settings},
+    config::{self, Defaults, Place, Roles, Settings},
     exam::{Exam, Examiner, Progress},
     export,
     finder,
     handwriting::{self, Reading as Handwriting},
+    helper::{self, Job, Kind, Order, Worker},
     import,
     learner::{self, Entry, Event, Events, Level, Source, Topic},
     lesson::{self, Lesson},
+    library::{self, Library},
     material::{Material, PageRef, Reading},
     notes::{self, Vault},
-    provider::{Client, Model, Provider, Tools},
+    provider::{read_arguments, Client, Model, Provider, ToolResult, Tools},
     render::{is_safe_url, render, Mode},
     session::{self, Hit, Message, Recorded, Role, Store, Summary, Usage},
     sync::Sync,
     visual::{self, Easel, Trial, Visual},
+    voice,
 };
+use microphone::Recording;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeSet, HashMap},
@@ -48,12 +54,13 @@ struct App {
     events: Events,
     clients: HashMap<Provider, Client>,
     sync: Sync,
-    settings: Mutex<Settings>,
+    settings: Mutex<Defaults>,
     running: Mutex<HashMap<Uuid, CancellationToken>>,
     /// Visuals being tried out in the window.
     trials: Mutex<HashMap<Uuid, mpsc::Sender<Trial>>>,
     /// Open while a tablet can send pages.
     pairing: Mutex<Option<Pairing>>,
+    dictation: Mutex<Dictation>,
     /// The handwriting behind each message, until the app closes.
     pictures: Mutex<HashMap<Uuid, Vec<String>>>,
     /// The ChatGPT access token. Holding the lock also keeps two refreshes from running.
@@ -64,11 +71,18 @@ struct App {
     device: String,
 }
 
+#[derive(Default)]
+struct Dictation {
+    recording: Option<Recording>,
+    /// What was recorded, until it has been written down: a lost connection doesn't lose it.
+    kept: Option<Vec<u8>>,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Start {
     sessions: Vec<Summary>,
-    choice: Settings,
+    choice: Defaults,
     keys: Vec<KeyState>,
     repository: Option<String>,
 }
@@ -117,7 +131,46 @@ struct Shown {
     records: Vec<ShownRecord>,
     plan: Option<ShownPlan>,
     pages: Vec<PageRef>,
+    roles: Option<Roles>,
+    jobs: Vec<ShownJob>,
 }
+
+/// What the helper did for a reply.
+#[derive(Clone, Serialize)]
+struct ShownJob {
+    kind: Kind,
+    title: String,
+    /// What it reported, empty when it isn't for the student.
+    html: String,
+    failed: bool,
+    provider: Provider,
+    model: String,
+    usage: Option<Usage>,
+    sight: Option<Usage>,
+    seconds: u64,
+    pages: Vec<PageRef>,
+    files: Vec<String>,
+}
+
+/// During an exam the student learns only that something is being prepared.
+fn show_job(job: &Job, secret: bool) -> ShownJob {
+    let open = !secret && (job.failed || job.kind == Kind::Research);
+    ShownJob {
+        kind: job.kind,
+        title: if secret { PREPARING.into() } else { job.title.clone() },
+        html: if open { render(&job.report, Mode::Complete) } else { String::new() },
+        failed: job.failed,
+        provider: job.by.provider,
+        model: job.by.model.clone(),
+        usage: job.usage.clone(),
+        sight: job.sight.clone(),
+        seconds: job.seconds,
+        pages: if secret { Vec::new() } else { job.pages.clone() },
+        files: if secret { Vec::new() } else { job.files.clone() },
+    }
+}
+
+const PREPARING: &str = "The exam";
 
 /// The graph of a lesson's topic, under the reply that proposes it or opens it.
 #[derive(Clone, Serialize)]
@@ -142,6 +195,10 @@ enum Update {
     Text { html: String },
     /// Asks the window to try a visual out, and call `visual_tried`.
     Try { visual: Visual },
+    /// The helper is at work, and on what.
+    Working { job: Kind, title: String, model: String, step: String },
+    /// It has finished this one.
+    Worked { job: ShownJob },
 }
 
 #[derive(Serialize)]
@@ -188,6 +245,8 @@ fn show(app: &App, messages: &[Message]) -> Result<Vec<Shown>, String> {
             records: if secret { Vec::new() } else { m.records.iter().map(record).collect() },
             plan: plans.remove(&m.id),
             pages: m.pages.clone(),
+            roles: m.roles.clone(),
+            jobs: m.jobs.iter().map(|j| show_job(j, secret)).collect(),
         })
         .collect())
 }
@@ -231,8 +290,15 @@ async fn keyring<T: Send + 'static>(
     provider: Provider,
     action: impl FnOnce(keyring::Entry) -> keyring::Result<T> + Send + 'static,
 ) -> Result<T, String> {
+    entry(provider.name().to_lowercase(), action).await
+}
+
+async fn entry<T: Send + 'static>(
+    name: String,
+    action: impl FnOnce(keyring::Entry) -> keyring::Result<T> + Send + 'static,
+) -> Result<T, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        keyring::Entry::new("break-it-down", &provider.name().to_lowercase()).and_then(action).map_err(|e| format!("System keyring: {e}"))
+        keyring::Entry::new("break-it-down", &name).and_then(action).map_err(|e| format!("System keyring: {e}"))
     })
     .await
     .map_err(text)?
@@ -242,12 +308,26 @@ async fn saved_key(provider: Provider) -> Result<Option<String>, String> {
     if let Some(key) = debug_var("BID_API_KEY") {
         return Ok(Some(key));
     }
-    keyring(provider, |entry| match entry.get_password() {
+    keyring(provider, read_entry).await
+}
+
+fn read_entry(entry: keyring::Entry) -> keyring::Result<Option<String>> {
+    match entry.get_password() {
         Ok(key) => Ok(Some(key)),
         Err(keyring::Error::NoEntry) => Ok(None),
         Err(e) => Err(e),
-    })
-    .await
+    }
+}
+
+/// An empty key forgets it.
+fn write_entry(entry: keyring::Entry, key: &str) -> keyring::Result<()> {
+    if !key.is_empty() {
+        return entry.set_password(key);
+    }
+    match entry.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 fn environment_key(provider: Provider) -> Option<(&'static str, String)> {
@@ -443,7 +523,7 @@ fn sync_now(handle: AppHandle) {
 
 fn reload_settings(app: &App) -> Result<(), String> {
     let mut settings = app.settings.lock().unwrap();
-    *settings = Settings::load(&app.data).map_err(text)?;
+    *settings = Defaults::load(&app.data).map_err(text)?;
     Ok(())
 }
 
@@ -460,7 +540,7 @@ async fn set_repository(app: State<'_, App>, address: String) -> Result<Option<S
 }
 
 #[tauri::command]
-fn current_choice(app: State<'_, App>) -> Settings {
+fn current_choice(app: State<'_, App>) -> Defaults {
     app.settings.lock().unwrap().clone()
 }
 
@@ -546,7 +626,7 @@ async fn models(app: State<'_, App>, provider: Provider) -> Result<Vec<Model>, S
 }
 
 #[tauri::command]
-async fn set_choice(handle: AppHandle, app: State<'_, App>, choice: Settings) -> Result<(), String> {
+async fn set_choice(handle: AppHandle, app: State<'_, App>, choice: Defaults) -> Result<(), String> {
     {
         let mut settings = app.settings.lock().unwrap();
         choice.save(&app.data).map_err(text)?;
@@ -559,18 +639,83 @@ async fn set_choice(handle: AppHandle, app: State<'_, App>, choice: Settings) ->
 /// Saves the key, or removes it when empty.
 #[tauri::command]
 async fn set_key(app: State<'_, App>, provider: Provider, key: String) -> Result<KeyState, String> {
-    let key = key.trim().to_string();
-    keyring(provider, move |entry| {
-        if key.is_empty() {
-            return match entry.delete_credential() {
-                Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-                Err(e) => Err(e),
-            };
-        }
-        entry.set_password(&key)
-    })
-    .await?;
+    keyring(provider, move |entry| write_entry(entry, key.trim())).await?;
     Ok(key_state(&app, provider).await)
+}
+
+const VOICE_KEY: &str = "deepgram";
+const VOICE_VARIABLE: &str = "DEEPGRAM_API_KEY";
+
+fn voice_variable() -> Option<String> {
+    std::env::var(VOICE_VARIABLE).ok().map(|k| k.trim().to_string()).filter(|k| !k.is_empty())
+}
+
+#[derive(Serialize)]
+struct VoiceKey {
+    saved: bool,
+    variable: Option<&'static str>,
+    error: Option<String>,
+}
+
+#[tauri::command]
+async fn voice_key() -> VoiceKey {
+    let (saved, error) = match entry(VOICE_KEY.into(), read_entry).await {
+        Ok(key) => (key.is_some(), None),
+        Err(e) => (false, Some(e)),
+    };
+    VoiceKey { saved, variable: voice_variable().map(|_| VOICE_VARIABLE), error }
+}
+
+#[tauri::command]
+async fn set_voice_key(key: String) -> Result<VoiceKey, String> {
+    entry(VOICE_KEY.into(), move |entry| write_entry(entry, key.trim())).await?;
+    Ok(voice_key().await)
+}
+
+/// Opens the microphone. The window hears how loud it is in the `voice` event.
+#[tauri::command]
+async fn start_recording(handle: AppHandle) -> Result<(), String> {
+    // Opening it can take a while, and even ask the student.
+    tauri::async_runtime::spawn_blocking(move || {
+        let app = handle.state::<App>();
+        let mut dictation = app.dictation.lock().unwrap();
+        *dictation = Dictation::default();
+        let window = handle.clone();
+        dictation.recording = Some(Recording::start(move |hearing| drop(window.emit("voice", hearing)))?);
+        Ok(())
+    })
+    .await
+    .map_err(text)?
+}
+
+/// Stops and writes down what was said. If that fails it can be asked again.
+#[tauri::command]
+async fn finish_recording(handle: AppHandle) -> Result<String, String> {
+    let theirs = handle.clone();
+    let sound = tauri::async_runtime::spawn_blocking(move || {
+        let app = theirs.state::<App>();
+        let mut dictation = app.dictation.lock().unwrap();
+        if let Some(recording) = dictation.recording.take() {
+            let (samples, rate) = recording.finish();
+            dictation.kept = Some(voice::wav(&samples, rate));
+        }
+        dictation.kept.clone()
+    })
+    .await
+    .map_err(text)?
+    .ok_or("Nothing was recorded.")?;
+    let key = match entry(VOICE_KEY.into(), read_entry).await {
+        Ok(saved) => saved.or_else(voice_variable),
+        Err(e) => Some(voice_variable().ok_or(e)?),
+    };
+    let text = voice::transcribe(&key.ok_or("There is no Deepgram key. Add it in Settings, Providers.")?, sound).await?;
+    handle.state::<App>().dictation.lock().unwrap().kept = None;
+    Ok(text)
+}
+
+#[tauri::command]
+async fn cancel_recording(handle: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || *handle.state::<App>().dictation.lock().unwrap() = Dictation::default()).await.map_err(text)
 }
 
 #[derive(Serialize)]
@@ -679,6 +824,47 @@ async fn set_folder(handle: AppHandle, app: State<'_, App>, place: Place, folder
     }
     place.choose(&app.local, folder).map_err(text)?;
     folder_state(app, place).await
+}
+
+/// The other folders the helper may read, and how many files it finds in each.
+#[tauri::command]
+async fn extra_folders(app: State<'_, App>) -> Result<Vec<FolderState>, String> {
+    let all = config::folders(&app.local).map_err(text)?;
+    let look = move || all.iter().map(|folder| {
+        let (files, error) = library::readable(folder).map_or_else(|e| (0, Some(e.to_string())), |n| (n, None));
+        FolderState { folder: folder.display().to_string(), files, error }
+    }).collect();
+    tauri::async_runtime::spawn_blocking(look).await.map_err(text)
+}
+
+#[tauri::command]
+async fn add_folder(handle: AppHandle, app: State<'_, App>, folder: String) -> Result<Vec<FolderState>, String> {
+    let folder = expand(&handle, &folder)?;
+    let folder = folder.canonicalize().ok().filter(|f| f.is_dir()).ok_or_else(|| format!("{} is not a folder", folder.display()))?;
+    if folder.parent().is_none() || handle.path().home_dir().is_ok_and(|home| home.starts_with(&folder)) {
+        return Err("This would give the helper everything you have. Choose the folders with your study material.".into());
+    }
+    let mut all = config::folders(&app.local).map_err(text)?;
+    if !all.contains(&folder) {
+        all.push(folder);
+        config::save_folders(&app.local, &all).map_err(text)?;
+    }
+    extra_folders(app).await
+}
+
+#[tauri::command]
+async fn remove_folder(app: State<'_, App>, folder: PathBuf) -> Result<Vec<FolderState>, String> {
+    let mut all = config::folders(&app.local).map_err(text)?;
+    all.retain(|f| *f != folder);
+    config::save_folders(&app.local, &all).map_err(text)?;
+    extra_folders(app).await
+}
+
+/// All that the helper may read on this device.
+fn library(app: &App) -> Library {
+    // What is wrong with a folder is shown in Settings, and mustn't stop a reply.
+    let place = |p: Place| p.folder(&app.local).unwrap_or(None);
+    Library::open(place(Place::Course), place(Place::Vault), config::folders(&app.local).unwrap_or_default(), &app.cache)
 }
 
 /// A page as a picture, to check what the tutor cites.
@@ -823,13 +1009,22 @@ async fn pair(handle: AppHandle, app: State<'_, App>, network: Network) -> Resul
     if let Some(old) = old {
         old.end().await;
     }
-    let pairing = companion::pair(&app.local, network.address, companion::PORT, move |news: News| {
+    let device = (!network.address.is_loopback()).then_some(companion::DEVICE_PORT);
+    let pairing = companion::pair(&app.local, network.address, companion::PORT, device, move |news: News| {
         let _ = handle.emit("companion", news);
     })
     .await?;
     let paired = Paired { link: pairing.link.clone(), code: pairing.code.clone() };
     *app.pairing.lock().unwrap() = Some(pairing);
     Ok(paired)
+}
+
+/// Whether the code is on the screen, for devices to scan.
+#[tauri::command]
+fn seek_devices(app: State<'_, App>, on: bool) {
+    if let Some(pairing) = &*app.pairing.lock().unwrap() {
+        pairing.seek(on);
+    }
 }
 
 #[tauri::command]
@@ -881,6 +1076,7 @@ async fn send(
     app: State<'_, App>,
     session: Option<Uuid>,
     choice: Settings,
+    roles: Roles,
     ask: Ask,
     updates: Channel<Update>,
 ) -> Result<Outcome, String> {
@@ -896,7 +1092,7 @@ async fn send(
         }
         running.insert(session, cancel.clone());
     }
-    let result = reply(&app, &key, choice, session, new, ask, &cancel, &updates).await;
+    let result = reply(&app, &key, choice, roles, session, new, ask, &cancel, &updates).await;
     app.running.lock().unwrap().remove(&session);
     sync_now(handle);
     result
@@ -905,14 +1101,18 @@ async fn send(
 async fn reply(
     app: &App,
     key: &str,
-    Settings { provider, model, effort }: Settings,
+    choice: Settings,
+    roles: Roles,
     session: Uuid,
     new: bool,
     Ask { message, edit, code, lesson, note, exam, files, vision, tools: can_use_tools, pictures, usage }: Ask,
     cancel: &CancellationToken,
     updates: &Channel<Update>,
 ) -> Result<Outcome, String> {
+    let Settings { provider, model, effort } = choice.clone();
     let mut rules = config::tutor_rules(&app.data).map_err(text)?;
+    // What changes from one message to the next goes with the last one, so that the rest can be reused.
+    let mut now_known: Vec<String> = Vec::new();
     let mut entries = app.events.load().map_err(text)?;
     let mut history = if new { Vec::new() } else { app.store.load(session).map_err(text)? };
     let dropped = match edit {
@@ -978,7 +1178,7 @@ async fn reply(
     let Some(last) = history.last_mut() else { return Err("There is nothing to reply to.".into()) };
     if let Some(pictures) = app.pictures.lock().unwrap().get(&last.id).filter(|_| vision) {
         last.pictures = pictures.clone();
-        rules = format!("{rules}\n\n{}", handwriting::CONTEXT);
+        now_known.push(handwriting::CONTEXT.into());
     }
     let (last, topic, exam) = (last.id, last.lesson.clone(), last.exam.clone());
     let mut workshop = session::workshop(&history);
@@ -1001,29 +1201,35 @@ async fn reply(
     } else if note.is_some() {
         rules = format!("{rules}\n\n{}", config::REVIEW);
     }
-    rules = format!("{rules}\n\nToday is {}.\n\n{known}", learner::day(now));
+    now_known.push(format!("Today is {}.\n\n{known}", learner::day(now)));
+    // Who looks at pictures: the model chosen for it, or the tutor's own if it can.
+    let eye = roles.vision.clone().or_else(|| vision.then(|| choice.clone()));
     let mut tools = Vec::new();
     let mut reading = Reading::default();
     if lesson.is_some() || examiner.is_some() || note.is_some() {
         // A folder that has moved shouldn't stop the session; Settings shows what is wrong.
         let read_before = history.iter().flat_map(|m| m.pages.clone()).collect();
         reading = Reading::new(material(app).unwrap_or(None), files.clone(), read_before);
-        tools = reading.tools(vision);
-        rules = format!("{rules}\n\n{}", reading.context());
+        tools = reading.close_tools(eye.is_some());
+        now_known.push(reading.context());
     }
     if let Some(lesson) = &lesson {
         tools.extend(lesson::tools());
-        tools.extend(Workshop::tools());
-        rules = format!("{rules}\n\n{}\n\n{}", lesson.context(), workshop.context());
+        // Exercises are the helper's job.
+        tools.extend(Workshop::tools().into_iter().filter(|t| t["function"]["name"] != "set_exercise"));
+        now_known.push(lesson.context());
+        now_known.push(workshop.context());
     }
     if let Some(examiner) = &examiner {
         tools.extend(Examiner::tools());
-        rules = format!("{rules}\n\n{}", examiner.context());
+        now_known.push(examiner.context());
     }
     if let (Some(path), Some(text)) = (&note, &note_text) {
-        rules = format!("{rules}\n\n{}", notes::context(path, text));
+        now_known.push(notes::context(path, text));
     }
     let last_visual = history.iter().rev().find_map(|m| m.visuals.last().cloned());
+    let last_title = last_visual.as_ref().map(|v| v.title.clone());
+    let library = library(app);
     let mut easel = Easel::new(last_visual, |visual: &Visual| {
         let (tell, hear) = mpsc::channel();
         app.trials.lock().unwrap().insert(visual.id, tell);
@@ -1033,16 +1239,49 @@ async fn reply(
     });
     // Lessons, exams and reviews need tools anyway. Chats go on without them.
     if can_use_tools || !tools.is_empty() {
-        tools.extend(Easel::tools());
-        rules = format!("{rules}\n\n{}", easel.context());
+        let mut kinds = vec![Kind::Visual];
+        if !library.is_empty() {
+            kinds.push(Kind::Research);
+        }
+        if lesson.is_some() {
+            kinds.push(Kind::Exercise);
+        }
+        tools.extend(helper::tools(&kinds));
+        rules = format!("{rules}\n\n{}", helper::RULES);
+        if let Some(last) = &last_title {
+            now_known.push(format!("The last visual the student has: \"{last}\"."));
+        }
+        now_known.push(helper::context(&history));
     }
+    now_known.retain(|part| !part.is_empty());
+    history.last_mut().expect("checked above").context = now_known.join("\n\n");
     let _ = updates.send(Update::Started { session, messages: show(app, &history)? });
 
     let mut drawn: Option<Instant> = None;
     let has_tools = !tools.is_empty();
     let list = tools.into();
+    let mut jobs: Vec<Job> = Vec::new();
     let mut run = |name: &str, arguments: &str| {
-        if let Some(result) = reading.run(name, arguments).or_else(|| easel.run(name, arguments)) {
+        let secret = examiner.as_ref().is_some_and(|e| !e.state().finished);
+        if name == "delegate" {
+            let order: Order = match read_arguments(arguments) {
+                Ok(order) => order,
+                Err(e) => return format!("Not done: {e}").into(),
+            };
+            let by = roles.helper.clone().filter(|_| !order.yourself).unwrap_or_else(|| choice.clone());
+            let desk = Desk { app, by, secret, cancel, updates };
+            let (job, result) = desk.work(order, eye.as_ref(), &library, &mut easel, lesson.is_some().then_some(&mut workshop));
+            jobs.push(job);
+            return result;
+        }
+        if let Some(mut result) = reading.run(name, arguments) {
+            // The tutor may not see, or leave it to a model that costs less.
+            if let Some(by) = roles.vision.clone().filter(|_| !result.images.is_empty()) {
+                let desk = Desk { app, by, secret, cancel, updates };
+                let (job, seen) = desk.look(std::mem::take(&mut result.images));
+                jobs.push(job);
+                return seen;
+            }
             return result;
         }
         match (&mut examiner, &mut lesson) {
@@ -1061,10 +1300,16 @@ async fn reply(
         })
         .await;
 
-    if reply.text.is_empty() {
-        return Ok(Outcome { messages: show(app, &history)?, error: reply.incomplete });
+    let mut said = reply.text;
+    if said.is_empty() {
+        // What the helper did was paid for, and may be useful. An exam instead must ask again
+        // what the student hasn't seen.
+        if jobs.is_empty() || examiner.is_some() {
+            return Ok(Outcome { messages: show(app, &history)?, error: reply.incomplete });
+        }
+        said = "*(No reply yet, only the helper's work.)*".into();
     }
-    let mut message = Message::new(Some(last), Role::Assistant, reply.text);
+    let mut message = Message::new(Some(last), Role::Assistant, said);
     message.provider = Some(provider);
     message.model = Some(model);
     message.effort = effort;
@@ -1085,6 +1330,8 @@ async fn reply(
         message.exercise = workshop.exercise;
     }
     message.visuals = easel.made;
+    message.roles = Some(roles);
+    message.jobs = jobs;
     message.note = note;
     message.files = files;
     message.pages = reading.pages.clone();
@@ -1095,6 +1342,136 @@ async fn reply(
     }
     history.push(message);
     Ok(Outcome { messages: show(app, &history)?, error: None })
+}
+
+/// Where the helper does its jobs for one reply, with the student told all along.
+struct Desk<'a> {
+    app: &'a App,
+    /// The model that does it.
+    by: Settings,
+    /// An exam is going on, so what the job is about isn't shown.
+    secret: bool,
+    cancel: &'a CancellationToken,
+    updates: &'a Channel<Update>,
+}
+
+impl Desk<'_> {
+    async fn worker(&self, choice: &Settings) -> Result<Worker<'_>, String> {
+        let key = api_key(self.app, choice.provider).await?.ok_or_else(|| missing(choice.provider, "or choose another model for this"))?;
+        Ok(Worker { client: &self.app.clients[&choice.provider], key, choice: choice.clone() })
+    }
+
+    fn tell(&self, job: Kind, title: &str, step: &str) {
+        let (title, step) = if self.secret { (PREPARING, "Preparing") } else { (title, step) };
+        let _ = self.updates.send(Update::Working { job, title: title.into(), model: self.by.model.clone(), step: step.into() });
+    }
+
+    fn finish(&self, kind: Kind, title: String, since: Instant, done: helper::Done) -> Job {
+        let failed = done.result.is_err();
+        let report = done.result.unwrap_or_else(|e| e);
+        let job = Job {
+            kind, title, report, failed, by: self.by.clone(), usage: done.usage, sight: done.sight,
+            seconds: since.elapsed().as_secs(), pages: done.opened.pages, files: done.opened.files,
+        };
+        let _ = self.updates.send(Update::Worked { job: show_job(&job, self.secret) });
+        job
+    }
+
+    /// Does a job, and says what to tell the tutor.
+    fn work(&self, order: Order, eye: Option<&Settings>, library: &Library, easel: &mut Easel, workshop: Option<&mut Workshop>) -> (Job, ToolResult) {
+        let since = Instant::now();
+        let Order { job: kind, title, brief, .. } = order;
+        let title = if title.trim().is_empty() { "Your question".into() } else { title.trim().chars().take(80).collect::<String>() };
+        self.tell(kind, &title, "Starting");
+        let failed = |e: String| helper::Done { result: Err(e), usage: None, sight: None, opened: Default::default() };
+        let mut set = String::new();
+        let mut done = helper::wait(async {
+            let worker = match self.worker(&self.by).await {
+                Ok(worker) => worker,
+                Err(e) => return failed(e),
+            };
+            match (kind, workshop) {
+                (Kind::Research, _) if !library.is_empty() => {
+                    let eye = match eye {
+                        // Without its key, the rest of the search can still be done.
+                        Some(choice) => self.worker(choice).await.ok(),
+                        None => None,
+                    };
+                    helper::research(&worker, eye.as_ref(), library, &brief, self.cancel, &mut |step| self.tell(kind, &title, step)).await
+                }
+                (Kind::Visual, _) => {
+                    let before = easel.made.len();
+                    easel.start_again();
+                    let rules = easel.context();
+                    self.tell(kind, &title, "Drawing it");
+                    let mut run = |name: &str, arguments: &str| {
+                        self.tell(kind, &title, "Trying it out");
+                        let result = easel.run(name, arguments).unwrap_or_else(|| format!("There is no tool called {name}").into());
+                        self.tell(kind, &title, if result.text.starts_with("Not shown") { "Fixing it" } else { "Finishing" });
+                        result
+                    };
+                    let mut done = helper::make(&worker, &rules, &brief, Easel::tools(), &mut run, self.cancel).await;
+                    done.result = made(done.result, easel.made.len() > before, "Shown.");
+                    done
+                }
+                (Kind::Exercise, Some(workshop)) => {
+                    self.tell(kind, &title, "Writing it");
+                    let before = workshop.exercise.as_ref().map(|e| e.id);
+                    let mut run = |name: &str, arguments: &str| {
+                        self.tell(kind, &title, if name == "set_exercise" { "Running the solution on the tests" } else { "Checking a result" });
+                        let result = workshop.run(name, arguments).unwrap_or_else(|| format!("There is no tool called {name}").into());
+                        self.tell(kind, &title, if result.text.starts_with("Not done") { "Fixing it" } else { "Finishing" });
+                        result
+                    };
+                    let mut done = helper::make(&worker, helper::EXERCISE, &brief, Workshop::tools(), &mut run, self.cancel).await;
+                    let new = workshop.exercise.as_ref().filter(|e| Some(e.id) != before);
+                    done.result = made(done.result, new.is_some(), "Set.");
+                    if let Some(e) = new {
+                        set = format!("\n\nThe editor starts with:\n{}\n\n{}", e.starter, workshop.context());
+                    }
+                    done
+                }
+                _ => failed("this can't be done here".into()),
+            }
+        });
+        if self.cancel.is_cancelled() {
+            done.result = Err("Stopped".into());
+        }
+        let job = self.finish(kind, title, since, done);
+        let result = match (job.failed, kind) {
+            (true, _) => format!("The helper didn't manage: {}. Give it a better brief, do it `yourself`, or go on without.", job.report.trim_end_matches('.')),
+            (_, Kind::Visual) => format!("It is shown in the panel. In your reply, say in a sentence what to look at or try. The helper says:\n\n{}", job.report),
+            (_, Kind::Exercise) => format!("The editor will open below your reply. Describe the task there, without the solution. The helper says:\n\n{}{set}", job.report),
+            _ => job.report.clone(),
+        };
+        (job, result.into())
+    }
+
+    /// Has the vision model look at pages for the tutor.
+    fn look(&self, pictures: Vec<String>) -> (Job, ToolResult) {
+        const QUESTION: &str = "For each page in order: its text, with the formulas in LaTeX, and what its figures show, with their labels and values.";
+        let since = Instant::now();
+        let title = if pictures.len() == 1 { "A page".to_string() } else { format!("{} pages", pictures.len()) };
+        self.tell(Kind::Look, &title, "Looking");
+        let (result, usage) = helper::wait(async {
+            match self.worker(&self.by).await {
+                Ok(eye) => helper::look(&eye, pictures, QUESTION, self.cancel).await,
+                Err(e) => (Err(e), None),
+            }
+        });
+        let job = self.finish(Kind::Look, title, since, helper::Done { result, usage, sight: None, opened: Default::default() });
+        let result = if job.failed { format!("Not done: {}", job.report) } else { job.report.clone() };
+        (job, result.into())
+    }
+}
+
+/// What counts is whether the thing is there, not what the helper says of it.
+fn made(said: Result<String, String>, there: bool, otherwise: &str) -> Result<String, String> {
+    match (there, said) {
+        (true, said) => Ok(said.unwrap_or_else(|_| otherwise.into())),
+        (false, Ok(said)) => Err(format!("it made nothing, and said: {said}")),
+        (false, Err(e)) => Err(e),
+    }
 }
 
 fn main() {
@@ -1126,10 +1503,11 @@ fn main() {
                 events: Events::new(&data, device.clone()),
                 clients,
                 sync: Sync::new(&data),
-                settings: Mutex::new(Settings::load(&data)?),
+                settings: Mutex::new(Defaults::load(&data)?),
                 running: Mutex::default(),
                 trials: Mutex::default(),
                 pairing: Mutex::default(),
+                dictation: Mutex::default(),
                 pictures: Mutex::default(),
                 chatgpt: Default::default(),
                 signing_in: Mutex::default(),
@@ -1141,8 +1519,8 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            start, sync_now, set_repository, current_choice, sessions, open_session, rename_session, search_sessions, export_session, delete_session, fonts, models, set_choice, set_key, sign_in, cancel_sign_in, sign_out, set_antigravity, open_link, stop, send, run_code, visual_tried, save_visual, networks, pair, unpair, read_handwriting, preview,
-            knowledge, sheet, correct, undo, import_learning, lesson_map, folder_state, set_folder, find_files, page_picture
+            start, sync_now, set_repository, current_choice, sessions, open_session, rename_session, search_sessions, export_session, delete_session, fonts, models, set_choice, set_key, voice_key, set_voice_key, start_recording, finish_recording, cancel_recording, sign_in, cancel_sign_in, sign_out, set_antigravity, open_link, stop, send, run_code, visual_tried, save_visual, networks, pair, seek_devices, unpair, read_handwriting, preview,
+            knowledge, sheet, correct, undo, import_learning, lesson_map, folder_state, set_folder, find_files, extra_folders, add_folder, remove_folder, page_picture
         ])
         .run(tauri::generate_context!())
         .expect("the window could not be opened");
@@ -1150,6 +1528,30 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn an_exam_does_not_say_what_the_helper_did() {
+        let by = Settings { provider: Provider::OpenRouter, model: "m".into(), effort: None };
+        let page = PageRef { file: "a.pdf".into(), page: 1 };
+        let mut job = Job { kind: Kind::Research, title: "The ANSWER".into(), report: "ANSWER".into(), failed: false, by, usage: None, sight: None, seconds: 1, pages: vec![page], files: vec!["ANSWER.md".into()] };
+        let shown = |job: &Job, secret| serde_json::to_string(&show_job(job, secret)).unwrap();
+        assert!(shown(&job, false).contains("ANSWER") && !shown(&job, true).contains("ANSWER") && !shown(&job, true).contains("a.pdf"));
+        // What a visual's maker says isn't for the student, unless it is why there is none.
+        job.kind = Kind::Visual;
+        assert!(show_job(&job, false).html.is_empty());
+        job.failed = true;
+        assert!(show_job(&job, false).html.contains("ANSWER") && !shown(&job, true).contains("ANSWER"));
+    }
+
+    #[test]
+    fn what_counts_is_what_was_made() {
+        assert_eq!(made(Err("cut off".into()), true, "Shown."), Ok("Shown.".into()));
+        assert_eq!(made(Ok("It shows x".into()), true, "Shown."), Ok("It shows x".into()));
+        assert!(made(Ok("Done!".into()), false, "Shown.").is_err());
+        assert_eq!(made(Err("no key".into()), false, "Shown."), Err("no key".into()));
+    }
+
     /// Uses its own entry in the real keyring: `cargo test -p bid -- --ignored`.
     #[test]
     #[ignore = "needs an unlocked system keyring"]

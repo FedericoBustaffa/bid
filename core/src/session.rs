@@ -6,7 +6,9 @@
 
 use crate::{
     coding::{Attempt, Exercise, Workshop},
+    config::Roles,
     exam::Exam,
+    helper::Job,
     lesson::Plan,
     log,
     material::PageRef,
@@ -89,6 +91,16 @@ pub struct Message {
     /// The handwriting this message was read from, as data addresses. Never saved.
     #[serde(skip)]
     pub pictures: Vec<String>,
+    /// What the app tells the model along with this message. Never saved. It comes after the
+    /// chat rather than before it, so that the provider can reuse all that came earlier.
+    #[serde(skip)]
+    pub context: String,
+    /// The models next to the tutor's, as chosen in this chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roles: Option<Roles>,
+    /// What the helper did for this reply.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub jobs: Vec<Job>,
     /// What this reply shows in the panel.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub visuals: Vec<Visual>,
@@ -114,7 +126,17 @@ pub struct Recorded {
 
 impl Message {
     pub fn new(parent: Option<Uuid>, role: Role, text: String) -> Self {
-        Self { id: Uuid::now_v7(), parent, time: now(), role, text, provider: None, model: None, effort: None, usage: None, incomplete: None, lesson: None, note: None, files: Vec::new(), exam: None, exercise: None, attempt: None, pictures: Vec::new(), visuals: Vec::new(), records: Vec::new(), concept: None, plan: None, pages: Vec::new() }
+        Self { id: Uuid::now_v7(), parent, time: now(), role, text, provider: None, model: None, effort: None, usage: None, incomplete: None, lesson: None, note: None, files: Vec::new(), exam: None, exercise: None, attempt: None, pictures: Vec::new(), context: String::new(), roles: None, jobs: Vec::new(), visuals: Vec::new(), records: Vec::new(), concept: None, plan: None, pages: Vec::new() }
+    }
+
+    /// `context` as the model reads it.
+    pub(crate) fn aside(&self) -> Option<String> {
+        (!self.context.is_empty()).then(|| format!("<context>\nThis part of your instructions comes from the app, which keeps it up to date. The student neither wrote it nor sees it.\n\n{}\n</context>", self.context))
+    }
+
+    /// The text with what goes along with it, for the services that take it whole.
+    pub(crate) fn whole(&self) -> String {
+        self.aside().map_or_else(|| self.text.clone(), |aside| format!("{}\n\n{aside}", self.text))
     }
 
     /// Exams go on from each answer, and sent code has its result, so those stay as they are.

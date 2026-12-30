@@ -133,12 +133,15 @@ fn prompt(history: &[Message]) -> Vec<Value> {
         Some(json!({ "type": "image", "mimeType": kind, "data": data }))
     };
     let mut text = match history {
-        [only] => only.text.clone(),
+        [only] => only.whole(),
         _ => {
             let mut all = String::from("The conversation so far, oldest first. Reply to the student's last message.\n");
             for m in history {
                 let who = if m.role == Role::User { "student" } else { "tutor" };
                 all += &format!("\n<message from=\"{who}\">\n{}\n</message>\n", m.text);
+            }
+            if let Some(aside) = history.last().and_then(Message::aside) {
+                all += &format!("\n{aside}\n");
             }
             all
         }

@@ -41,9 +41,11 @@ And also:
 
 - **Exams** on what you studied, and **reviews** of your Obsidian notes.
 - **Your course PDFs**, which lessons can read and cite by page.
+- **A helper** on a cheaper model, which searches your files and makes visuals and exercises.
 - **Handwriting** from a tablet, or a photo of paper from a phone, over your own network.
+- **Dictation** in 55 languages, even mixed, with a Deepgram key of yours.
 - **Sync** between computers through a private git repository of yours.
-- Tokens, context and cost of each chat, always in sight.
+- Tokens, context and cost of each chat, always in sight, and split by model.
 
 ## Use the model you have
 
@@ -54,6 +56,9 @@ And also:
 | OpenRouter, Google, OpenAI, Anthropic | An API key | Per use, to the provider |
 | ChatGPT plan | Sign in from Settings (preview) | Your plan's limits |
 | Google AI plan | The Antigravity CLI, signed in | Your plan's limits |
+
+A chat can use three models: a strong one as the tutor, a cheap one as its helper, and one that
+reads handwriting and figures. Choose them in Settings, Models, or in the bar below a chat.
 
 API keys are kept in the system keyring, or read from `OPENROUTER_API_KEY`, `GEMINI_API_KEY`,
 `OPENAI_API_KEY` and `ANTHROPIC_API_KEY`.
@@ -87,7 +92,9 @@ confirm (More info, Run anyway), and macOS wants it allowed in System Settings, 
 ### Optional
 
 Lessons, exams and note reviews can use your course PDFs: choose their folder in Settings, or
-set `COURSE_DIR`. To review notes, choose your Obsidian vault there too. Both are only read.
+set `COURSE_DIR`. To review notes, choose your Obsidian vault there too. Both are only read. The
+tutor's helper searches these folders, and any other that you add there. What it reads goes to the
+provider of its model.
 
 Coding exercises need:
 
@@ -98,8 +105,18 @@ Coding exercises need:
 Everything else works without them. Sync needs git, and a repository that git can open without
 asking for a password.
 
-To write by hand, press Handwriting in a chat and scan the code with a tablet or phone on the
-same network. A firewall must let port 8443 in from that network.
+To write by hand, press Handwriting in a chat, with the tablet or phone on the same network, and
+scan the code in one of two ways:
+
+- **With the Android app** (Android 10 or later). No warnings, and no firewall to set up. Build it with
+  `ANDROID_HOME=… android/build.sh`, which says what it needs, and install
+  `android/build/break-it-down.apk` on the device.
+- **With the browser**, on any device. It warns about the certificate, because your computer made
+  it, and a firewall must let port 8443 in from that network.
+
+To dictate, add a [Deepgram](https://deepgram.com) API key in Settings, Providers, or set `DEEPGRAM_API_KEY`,
+then press the microphone next to the message. The recording goes to Deepgram, which you pay, and
+comes back as text to check before sending. Enter ends it, Esc throws it away.
 
 ## Shortcuts
 

@@ -15,9 +15,11 @@ pub(super) fn request(model: &str, effort: Option<&str>, system: &str, history: 
         .iter()
         .map(|m| {
             if m.pictures.is_empty() {
-                return json!({ "role": role(m), "content": m.text });
+                return json!({ "role": role(m), "content": m.whole() });
             }
-            json!({ "role": role(m), "content": parts(&m.text, &m.pictures) })
+            let mut parts = parts(&m.text, &m.pictures);
+            parts.extend(m.aside().map(|text| json!({ "type": "input_text", "text": text })));
+            json!({ "role": role(m), "content": parts })
         })
         .collect();
     // Nothing is stored at OpenAI: the whole chat goes with each request.

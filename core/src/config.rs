@@ -18,8 +18,8 @@ pub const REVIEW: &str = include_str!("review.md");
 /// How to run an exam, added to the tutor's rules.
 pub const PRACTICE: &str = include_str!("practice.md");
 
-/// What a new chat starts with: the last model picked.
-#[derive(Clone, Serialize, Deserialize)]
+/// A model and how hard it thinks.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub provider: Provider,
@@ -34,7 +34,28 @@ impl Default for Settings {
     }
 }
 
-impl Settings {
+/// The models that work next to the tutor's. None means the tutor's does it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Roles {
+    /// Searches, reads, and makes visuals and exercises.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub helper: Option<Settings>,
+    /// Looks at handwriting, figures and scans.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vision: Option<Settings>,
+}
+
+/// What new chats start with.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Defaults {
+    #[serde(flatten)]
+    pub tutor: Settings,
+    #[serde(flatten)]
+    pub roles: Roles,
+}
+
+impl Defaults {
     pub fn load(data: &Path) -> io::Result<Self> {
         Ok(read_json(&data.join("config/settings.json"))?.unwrap_or_default())
     }
@@ -70,6 +91,15 @@ pub fn device_id(local: &Path) -> io::Result<String> {
     let device = Device { id: uuid::Uuid::new_v4() };
     write_json(&path, &device)?;
     Ok(device.id.to_string())
+}
+
+/// The other folders the helper may read on this device. Never synced.
+pub fn folders(local: &Path) -> io::Result<Vec<PathBuf>> {
+    Ok(read_json(&local.join("folders.json"))?.unwrap_or_default())
+}
+
+pub fn save_folders(local: &Path, folders: &[PathBuf]) -> io::Result<()> {
+    write_json(&local.join("folders.json"), &folders)
 }
 
 /// A folder of the student's. Where it is depends on the device, so it is never synced.

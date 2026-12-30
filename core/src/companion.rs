@@ -2,21 +2,34 @@
 //!
 //! It listens on one private address, encrypted, and answers only to the secret link in
 //! the QR code, which is new at each pairing. It stops by itself when it isn't used.
+//!
+//! Firewalls often drop what comes in, but let out what starts here. So it also looks for the
+//! Android app on the network and connects to it, and the app asks over that connection. Who
+//! connects to whom changes nothing else: the certificate and the secret are checked the same.
 
 use http_body_util::{BodyExt, Full, Limited};
+use futures_util::StreamExt;
 use hyper::{body::Bytes, body::Incoming, header, server::conn::http1, service::service_fn, Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashSet,
     convert::Infallible,
     fs, io,
     io::Write,
     net::{IpAddr, Ipv4Addr, UdpSocket},
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, Instant},
 };
-use tokio::{net::TcpListener, sync::Semaphore, time::timeout};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    sync::Semaphore,
+    time::timeout,
+};
 use tokio_rustls::{
     rustls::{
         crypto::ring,
@@ -32,6 +45,10 @@ const PAGE: &str = include_str!("companion.html");
 const POLICY: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 /// Always the same, so that a firewall can be told about it.
 pub const PORT: u16 = 8443;
+/// Where the Android app waits for the computer.
+pub const DEVICE_PORT: u16 = 8444;
+/// Connections kept ready at the app, which can't ask for one.
+const READY: usize = 3;
 const LARGEST: usize = 10_000_000;
 /// Without any sign of the tablet, the pairing ends.
 const IDLE: Duration = Duration::from_secs(60 * 60);
@@ -49,20 +66,29 @@ pub struct Network {
 pub enum News {
     /// The tablet has the page open.
     Connected,
-    /// A page, as a data address. The same id again is a new version of it.
-    Page { id: Uuid, picture: String },
+    /// A page, as a data address, and what was written under it. The same id again is a new
+    /// version of it.
+    Page { id: Uuid, picture: String, note: String },
     Ended { reason: String },
 }
 
 pub struct Pairing {
     pub link: String,
-    /// The link as a QR code, in SVG.
+    /// The link as a QR code, in SVG. After a `#`, which browsers keep to themselves, it has
+    /// the fingerprint of the certificate: the Android app trusts that one and no other.
     pub code: String,
+    seeking: Arc<AtomicBool>,
     stop: CancellationToken,
     listening: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl Pairing {
+    /// Whether to look for new devices, which is only while the code is shown. Those already
+    /// found are kept.
+    pub fn seek(&self, on: bool) {
+        self.seeking.store(on, Ordering::Relaxed);
+    }
+
     /// Ends it, and waits until the port is free again.
     pub async fn end(mut self) {
         self.stop.cancel();
@@ -102,7 +128,7 @@ fn near(address: IpAddr) -> bool {
 }
 
 /// This device's own certificate. It is kept, so that a tablet can recognise it, but never synced.
-fn identity(local: &Path) -> Result<ServerConfig, String> {
+fn identity(local: &Path) -> Result<(ServerConfig, String), String> {
     let (cert_file, key_file) = (local.join("companion.crt"), local.join("companion.key"));
     let (cert, key) = match (fs::read(&cert_file), fs::read(&key_file)) {
         (Ok(cert), Ok(key)) => (cert, key),
@@ -125,13 +151,21 @@ fn identity(local: &Path) -> Result<ServerConfig, String> {
             (cert, key)
         }
     };
+    let mark = fingerprint(&cert);
     // Deprecated for lacking post-quantum keys. The rest of the app uses it too, and this stays on the local network.
     #[allow(deprecated)]
     let crypto = Arc::new(ring::default_provider());
     ServerConfig::builder_with_provider(crypto)
         .with_safe_default_protocol_versions()
         .and_then(|b| b.with_no_client_auth().with_single_cert(vec![CertificateDer::from(cert)], PrivateKeyDer::from(PrivatePkcs8KeyDer::from(key))))
+        .map(|config| (config, mark))
         .map_err(|e| format!("The certificate doesn't work: {e}"))
+}
+
+/// The SHA-256 of a certificate, as short as it can be written in a link.
+fn fingerprint(cert: &[u8]) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(::ring::digest::digest(&::ring::digest::SHA256, cert))
 }
 
 fn private_file(path: &Path) -> io::Result<fs::File> {
@@ -149,23 +183,30 @@ struct Shared {
     connected: Mutex<bool>,
 }
 
-/// Starts listening, until the pairing is dropped. `tell` hears what happens.
-pub async fn pair(local: &Path, address: Ipv4Addr, port: u16, tell: impl Fn(News) + Send + Sync + 'static) -> Result<Pairing, String> {
+/// Starts listening, until the pairing is dropped. `tell` hears what happens. With `device`,
+/// it also looks for the app on that port.
+pub async fn pair(local: &Path, address: Ipv4Addr, port: u16, device: Option<u16>, tell: impl Fn(News) + Send + Sync + 'static) -> Result<Pairing, String> {
     if !near(address.into()) {
         return Err(format!("{address} is a public address, so others could reach it. Use a hotspot instead."));
     }
-    let tls = TlsAcceptor::from(Arc::new(identity(local)?));
+    let (config, mark) = identity(local)?;
+    let tls = TlsAcceptor::from(Arc::new(config));
     let listener = TcpListener::bind((address, port)).await.map_err(|e| format!("Can't listen on {address}, port {port}: {e}"))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let path = format!("/{}", Uuid::new_v4().simple());
     let link = format!("https://{address}:{port}{path}");
-    let code = qrcode::QrCode::new(&link).map_err(|e| e.to_string())?;
+    let code = qrcode::QrCode::new(format!("{link}#{mark}")).map_err(|e| e.to_string())?;
     let code = code.render::<qrcode::render::svg::Color>().min_dimensions(240, 240).build();
     let shared = Arc::new(Shared { path, tell: Box::new(tell), last: Mutex::new(Instant::now()), connected: Mutex::new(false) });
     let stop = CancellationToken::new();
     tokio::spawn(watch(address, shared.clone(), stop.clone()));
-    let listening = Some(tokio::spawn(listen(listener, tls, shared, stop.clone())));
-    Ok(Pairing { link, code, stop, listening })
+    let server = Server { tls, shared, room: Arc::new(Semaphore::new(CONNECTIONS)), stop: stop.clone() };
+    let seeking = Arc::new(AtomicBool::new(true));
+    if let Some(device) = device {
+        tokio::spawn(seek(address, device, server.clone(), seeking.clone()));
+    }
+    let listening = Some(tokio::spawn(listen(listener, server)));
+    Ok(Pairing { link, code, seeking, stop, listening })
 }
 
 /// Ends the pairing when nobody uses it or the computer has left the network.
@@ -186,30 +227,111 @@ async fn watch(address: Ipv4Addr, shared: Arc<Shared>, stop: CancellationToken) 
     (shared.tell)(News::Ended { reason: reason.into() });
 }
 
-async fn listen(listener: TcpListener, tls: TlsAcceptor, shared: Arc<Shared>, stop: CancellationToken) {
-    let room = Arc::new(Semaphore::new(CONNECTIONS));
-    loop {
-        let accepted = tokio::select! {
-            _ = stop.cancelled() => return,
-            accepted = listener.accept() => accepted,
-        };
-        let Ok((stream, from)) = accepted else {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            continue;
-        };
-        // Beyond its limits it drops connections instead of queueing them.
-        let Some(place) = room.clone().try_acquire_owned().ok().filter(|_| near(from.ip())) else { continue };
-        let (tls, shared, stop) = (tls.clone(), shared.clone(), stop.clone());
+/// Answers on a connection, whichever side opened it.
+#[derive(Clone)]
+struct Server {
+    tls: TlsAcceptor,
+    shared: Arc<Shared>,
+    room: Arc<Semaphore>,
+    stop: CancellationToken,
+}
+
+impl Server {
+    /// Beyond its limits it drops connections instead of queueing them. `known` is set once
+    /// the other side has shown the secret.
+    fn serve(&self, stream: TcpStream, known: Arc<AtomicBool>) {
+        let Ok(place) = self.room.clone().try_acquire_owned() else { return };
+        let Server { tls, shared, stop, .. } = self.clone();
         tokio::spawn(async move {
             let _place = place;
             let Ok(Ok(stream)) = timeout(Duration::from_secs(10), tls.accept(stream)).await else { return };
-            let service = service_fn(|request| answer(request, &shared));
+            let service = service_fn(|request| async {
+                let answer = answer(request, &shared).await;
+                if answer.as_ref().is_ok_and(|a| a.status() != StatusCode::NOT_FOUND) {
+                    known.store(true, Ordering::Relaxed);
+                }
+                answer
+            });
             let connection = http1::Builder::new().timer(TokioTimer::new()).header_read_timeout(Duration::from_secs(30)).serve_connection(TokioIo::new(stream), service);
             tokio::select! {
                 _ = stop.cancelled() => {}
                 _ = connection => {}
             }
         });
+    }
+}
+
+async fn listen(listener: TcpListener, server: Server) {
+    loop {
+        let accepted = tokio::select! {
+            _ = server.stop.cancelled() => return,
+            accepted = listener.accept() => accepted,
+        };
+        match accepted {
+            Ok((stream, from)) if near(from.ip()) => server.serve(stream, Arc::default()),
+            Ok(_) => {}
+            Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+        }
+    }
+}
+
+/// Tries the addresses next to this one, those that share its first three numbers, until the
+/// pairing ends. The app is the one that answers on its port and then knows the secret.
+async fn seek(address: Ipv4Addr, port: u16, server: Server, seeking: Arc<AtomicBool>) {
+    let held = Arc::new(Mutex::new(HashSet::new()));
+    let [a, b, c, own] = address.octets();
+    let rounds = async {
+        loop {
+            if seeking.load(Ordering::Relaxed) {
+                let hosts: Vec<_> = (1..255).filter(|d| *d != own).map(|d| Ipv4Addr::new(a, b, c, d)).filter(|host| !held.lock().unwrap().contains(host)).collect();
+                futures_util::stream::iter(hosts)
+                    .for_each_concurrent(64, |host| {
+                        let (server, held) = (server.clone(), held.clone());
+                        async move {
+                            if !matches!(timeout(Duration::from_millis(700), TcpStream::connect((host, port))).await, Ok(Ok(_))) {
+                                return;
+                            }
+                            held.lock().unwrap().insert(host);
+                            tokio::spawn(async move {
+                                let known = Arc::new(AtomicBool::new(false));
+                                let all = (0..READY).map(|_| tend(host, port, server.clone(), known.clone()));
+                                tokio::select! {
+                                    _ = server.stop.cancelled() => {}
+                                    _ = futures_util::future::join_all(all) => {}
+                                }
+                                held.lock().unwrap().remove(&host);
+                            });
+                        }
+                    })
+                    .await;
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    };
+    tokio::select! {
+        _ = server.stop.cancelled() => {}
+        _ = rounds => {}
+    }
+}
+
+/// Keeps one connection ready at a device, and opens another as soon as it is used. A device
+/// that never shows the secret is let go; one that did may only be asleep.
+async fn tend(host: Ipv4Addr, port: u16, server: Server, known: Arc<AtomicBool>) {
+    let since = Instant::now();
+    while known.load(Ordering::Relaxed) || since.elapsed() < Duration::from_secs(60) {
+        let Ok(Ok(stream)) = timeout(Duration::from_secs(2), TcpStream::connect((host, port))).await else {
+            if !known.load(Ordering::Relaxed) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            continue;
+        };
+        // Opened anew now and then, since a device that left the network doesn't say so.
+        match timeout(Duration::from_secs(20), stream.peek(&mut [0])).await {
+            Ok(Ok(1..)) => server.serve(stream, known.clone()),
+            Ok(_) => tokio::time::sleep(Duration::from_millis(500)).await,
+            Err(_) => {}
+        }
     }
 }
 
@@ -237,6 +359,7 @@ async fn answer(request: Request<Incoming>, shared: &Shared) -> Result<Response<
         // The page asks now and then whether it is still paired.
         Method::HEAD => reply(StatusCode::OK, ""),
         Method::POST => {
+            let note = request.headers().get("x-note").map(|n| note(n.as_bytes())).unwrap_or_default();
             let id = request.uri().query().and_then(|q| Uuid::parse_str(q).ok());
             let body = timeout(Duration::from_secs(30), Limited::new(request.into_body(), LARGEST).collect()).await;
             match (id, body) {
@@ -249,7 +372,7 @@ async fn answer(request: Request<Incoming>, shared: &Shared) -> Result<Response<
                     };
                     use base64::Engine;
                     let picture = format!("data:image/{kind};base64,{}", base64::engine::general_purpose::STANDARD.encode(&body));
-                    (shared.tell)(News::Page { id, picture });
+                    (shared.tell)(News::Page { id, picture, note });
                     reply(StatusCode::OK, "")
                 }
                 _ => reply(StatusCode::BAD_REQUEST, ""),
@@ -257,6 +380,13 @@ async fn answer(request: Request<Incoming>, shared: &Shared) -> Result<Response<
         }
         _ => reply(StatusCode::METHOD_NOT_ALLOWED, ""),
     })
+}
+
+/// The words sent with a picture. They come as base64, since headers can't hold every letter.
+fn note(header: &[u8]) -> String {
+    use base64::Engine;
+    let text = base64::engine::general_purpose::STANDARD.decode(header).ok().and_then(|b| String::from_utf8(b).ok());
+    text.unwrap_or_default().trim().chars().take(2000).collect()
 }
 
 /// Takes the same time wherever the first difference is.
@@ -274,7 +404,7 @@ mod tests {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let news = Arc::new(Mutex::new(Vec::new()));
         let heard = news.clone();
-        let pairing = runtime.block_on(pair(dir, Ipv4Addr::LOCALHOST, 0, move |n| heard.lock().unwrap().push(n))).unwrap();
+        let pairing = runtime.block_on(pair(dir, Ipv4Addr::LOCALHOST, 0, None, move |n| heard.lock().unwrap().push(n))).unwrap();
         (runtime, pairing, news)
     }
     fn client() -> reqwest::Client {
@@ -310,7 +440,7 @@ mod tests {
             assert!(send(id.to_string(), vec![0; LARGEST + 1]).await.map_or(true, |r| r.status() == 400));
             let news = news.lock().unwrap();
             assert_eq!(news[0], News::Connected);
-            assert!(matches!(&news[1], News::Page { id: i, picture } if *i == id && picture.starts_with("data:image/png;base64,iVBORw0KGgpyZXN0")));
+            assert!(matches!(&news[1], News::Page { id: i, picture, note } if *i == id && note.is_empty() && picture.starts_with("data:image/png;base64,iVBORw0KGgpyZXN0")));
             assert!(matches!(&news[2], News::Page { picture, .. } if picture.starts_with("data:image/jpeg;base64,")));
             assert_eq!(news.len(), 3);
         });
@@ -337,6 +467,19 @@ mod tests {
     }
 
     #[test]
+    fn a_note_can_have_any_letters() {
+        assert_eq!(note(b"UGVyY2jDqSBoIOKJpCBuPyDwn5iA"), "Perché h ≤ n? 😀");
+        assert_eq!(note(b"not base64!"), "");
+        assert_eq!(note(b"/w=="), "");
+    }
+
+    /// The Android app compares it with the certificate it is shown.
+    #[test]
+    fn the_fingerprint_is_the_certificates_sha256() {
+        assert_eq!(fingerprint(b"abc"), "ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0");
+    }
+
+    #[test]
     fn a_silent_device_does_not_block_others() {
         let dir = tempfile::tempdir().unwrap();
         let (runtime, pairing, _) = start(dir.path());
@@ -345,11 +488,48 @@ mod tests {
         runtime.block_on(async { assert!(client().get(&pairing.link).send().await.is_ok()) });
     }
 
+    /// As behind a firewall: the device only waits, and asks over the connection it is given.
+    #[cfg(target_os = "linux")] // where all of 127.* is this computer
+    #[test]
+    fn it_finds_the_app_by_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let news = Arc::new(Mutex::new(Vec::new()));
+        let heard = news.clone();
+        runtime.block_on(async {
+            let device = TcpListener::bind("127.0.0.77:0").await.unwrap();
+            let port = device.local_addr().unwrap().port();
+            let pairing = pair(dir.path(), Ipv4Addr::LOCALHOST, 0, Some(port), move |n| heard.lock().unwrap().push(n)).await.unwrap();
+            let inside = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let link = format!("https://{}/{}", inside.local_addr().unwrap(), pairing.link.rsplit('/').next().unwrap());
+            tokio::spawn(async move {
+                loop {
+                    let (mut page, _) = inside.accept().await.unwrap();
+                    // The first one only knocked, and is closed already.
+                    let mut computer = loop {
+                        let (stream, _) = device.accept().await.unwrap();
+                        if timeout(Duration::from_millis(100), stream.peek(&mut [0])).await.is_err() {
+                            break stream;
+                        }
+                    };
+                    tokio::spawn(async move { tokio::io::copy_bidirectional(&mut page, &mut computer).await });
+                }
+            });
+            // More times than there are connections ready.
+            for _ in 0..6 {
+                let id = Uuid::new_v4();
+                assert_eq!(client().post(format!("{link}?{id}")).body(PNG).send().await.unwrap().status().as_u16(), 200);
+            }
+            assert_eq!(news.lock().unwrap().len(), 7);
+            pairing.end().await;
+        });
+    }
+
     #[test]
     fn public_addresses_are_refused() {
         let dir = tempfile::tempdir().unwrap();
         let runtime = tokio::runtime::Runtime::new().unwrap();
-        let result = runtime.block_on(pair(dir.path(), Ipv4Addr::new(131, 114, 1, 1), 0, |_| {}));
+        let result = runtime.block_on(pair(dir.path(), Ipv4Addr::new(131, 114, 1, 1), 0, None, |_| {}));
         assert!(result.err().unwrap().contains("public"));
         assert!(near("10.2.3.4".parse().unwrap()) && !near("8.8.8.8".parse().unwrap()));
         assert!(networks().unwrap().iter().all(|n| n.address.is_private()));

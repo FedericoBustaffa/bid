@@ -20,8 +20,11 @@ pub mod sandbox;
 pub mod session;
 pub mod sync;
 pub mod visual;
+pub mod voice;
 pub mod companion;
 pub mod handwriting;
+pub mod helper;
+pub mod library;
 
 /// Keeps a console window from flashing when the app starts another program on Windows.
 #[cfg(windows)]

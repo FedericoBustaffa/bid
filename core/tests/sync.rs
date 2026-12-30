@@ -1,6 +1,6 @@
 //! Several devices sharing one repository on disk.
 
-use bid_core::{config::{tutor_rules, Settings}, session::{Message, Role, Store}, sync::Sync};
+use bid_core::{config::{tutor_rules, Defaults, Settings}, session::{Message, Role, Store}, sync::Sync};
 use std::{fs, path::{Path, PathBuf}, process::Command};
 use tempfile::TempDir;
 use uuid::Uuid;
@@ -40,11 +40,11 @@ fn texts(device: &Device, session: Uuid) -> Vec<String> {
 }
 
 fn model(device: &Device) -> String {
-    Settings::load(&device.data).unwrap().model
+    Defaults::load(&device.data).unwrap().tutor.model
 }
 
 fn choose(device: &Device, model: &str) {
-    Settings { model: model.into(), ..Default::default() }.save(&device.data).unwrap();
+    Defaults { tutor: Settings { model: model.into(), ..Default::default() }, ..Default::default() }.save(&device.data).unwrap();
 }
 
 #[tokio::test]

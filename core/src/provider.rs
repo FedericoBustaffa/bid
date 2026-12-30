@@ -300,6 +300,10 @@ impl Client {
             if let Some(last) = results.last_mut().filter(|_| wrote) {
                 last.text += "\n\nOnce you are done with the tools, write your whole reply to the student, who won't see what you wrote before using them.";
             }
+            // Better a reply with what it has than none.
+            if let Some(last) = results.last_mut().filter(|_| turn + 2 == ROUNDS) {
+                last.text += "\n\nYou can't use any more tools: write your whole reply now, with what you have.";
+            }
             match self.provider {
                 Provider::OpenAI | Provider::ChatGPT => openai::go_on(&mut request, round, results),
                 Provider::Anthropic => anthropic::go_on(&mut request, round, results),
@@ -310,13 +314,20 @@ impl Client {
     }
 
     fn request(&self, model: &str, effort: Option<&str>, system: &str, history: &[Message], tools: Option<&Value>) -> Value {
+        // Most models reuse what was sent before by themselves. Claude has to be asked.
+        let claude = self.provider == Provider::OpenRouter && model.trim_start_matches('~').starts_with("anthropic/");
         let mut messages = vec![json!({ "role": "system", "content": system })];
         messages.extend(history.iter().map(|m| {
-            if m.pictures.is_empty() {
-                return json!({ "role": role(m), "content": m.text });
+            let marked = claude && !m.context.is_empty();
+            if m.pictures.is_empty() && !marked {
+                return json!({ "role": role(m), "content": m.whole() });
             }
             let mut parts = vec![json!({ "type": "text", "text": m.text })];
+            if marked {
+                parts[0]["cache_control"] = json!({ "type": "ephemeral" });
+            }
             parts.extend(m.pictures.iter().map(|url| json!({ "type": "image_url", "image_url": { "url": url } })));
+            parts.extend(m.aside().map(|text| json!({ "type": "text", "text": text })));
             json!({ "role": role(m), "content": parts })
         }));
         let mut request = json!({
@@ -333,6 +344,9 @@ impl Client {
         }
         if let Some(tools) = tools {
             request["tools"] = tools.clone();
+        }
+        if claude && (tools.is_some() || history.len() > 1) {
+            request["cache_control"] = json!({ "type": "ephemeral" });
         }
         request
     }

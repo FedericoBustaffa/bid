@@ -33,9 +33,9 @@ Rust from a Linux distribution's packages is often too old. Then, for each syste
 
 **Linux**:
 
-- Ubuntu 24.04, Debian 13: `sudo apt install build-essential curl pkg-config libwebkit2gtk-4.1-dev librsvg2-dev`
-- Arch: `sudo pacman -S --needed base-devel webkit2gtk-4.1 librsvg`
-- Fedora (not tried): `sudo dnf install gcc gcc-c++ make webkit2gtk4.1-devel librsvg2-devel`
+- Ubuntu 24.04, Debian 13: `sudo apt install build-essential curl pkg-config libwebkit2gtk-4.1-dev librsvg2-dev libasound2-dev`
+- Arch: `sudo pacman -S --needed base-devel webkit2gtk-4.1 librsvg alsa-lib`
+- Fedora (not tried): `sudo dnf install gcc gcc-c++ make webkit2gtk4.1-devel librsvg2-devel alsa-lib-devel`
 
 ## 2. Build and run
 
@@ -90,7 +90,7 @@ To check: `cargo test -p bid-core --lib coding`.
 
 - `rustc … is not supported`, or a package needs a newer one: `rustup update stable`, and check that `which rustc` is the one in `~/.cargo/bin`.
 - `link.exe` not found (Windows): the C++ build tools are missing, or the terminal is older than them.
-- `webkit2gtk-4.1` or `javascriptcoregtk-4.1` not found (Linux): the packages of step 1.
+- `webkit2gtk-4.1`, `javascriptcoregtk-4.1` or `alsa` not found (Linux): the packages of step 1.
 - An empty window (Linux, often with NVIDIA): start it with `WEBKIT_DISABLE_DMABUF_RENDERER=1`.
 - Handwriting doesn't open on the tablet: same network, and the firewall must let port 8443 in.
 

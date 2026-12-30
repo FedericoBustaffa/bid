@@ -87,7 +87,7 @@ impl Material {
             let pages = self.pages(&file)?;
             let mut out = format!("{file}, {} pages:\n", pages.len());
             for (i, page) in pages.iter().enumerate().take(300) {
-                let _ = writeln!(out, "{}. {}", i + 1, page.title());
+                let _ = writeln!(out, "{}. {}{}", i + 1, page.title(), if page.visual { " [look]" } else { "" });
             }
             return Ok(out);
         }
@@ -116,7 +116,7 @@ impl Material {
             let _ = writeln!(out, "{}. {title}", if from == to { from.to_string() } else { format!("{from}-{to}") });
         }
         if runs.len() > OUTLINE {
-            out.push_str("(More pages follow: use list_material to see them.)\n");
+            out.push_str("(More pages follow.)\n");
         }
         Ok(out)
     }
@@ -405,7 +405,7 @@ fn ranges(mut pages: Vec<usize>) -> String {
 }
 
 /// Lowercase words separated by single spaces, with one on each side.
-fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     let mut out = String::from(" ");
     for c in text.chars() {
         if c.is_alphanumeric() {
@@ -419,13 +419,13 @@ fn plain(text: &str) -> String {
 }
 
 /// Good enough to find "code" with "codes" and the other way around.
-fn stem(word: &str) -> String {
+pub(crate) fn stem(word: &str) -> String {
     let short = word.strip_suffix('s').filter(|w| w.len() > 3 && !w.ends_with('s'));
     short.unwrap_or(word).into()
 }
 
 /// Whether some word starts like this one. Short words must match whole.
-fn contains(text: &str, word: &str) -> bool {
+pub(crate) fn contains(text: &str, word: &str) -> bool {
     match word.len() < 4 {
         true => text.contains(&format!(" {word} ")),
         false => text.contains(&format!(" {word}")),
@@ -433,7 +433,7 @@ fn contains(text: &str, word: &str) -> bool {
 }
 
 /// The line that mentions most of the words.
-fn snippet(text: &str, words: &[String]) -> String {
+pub(crate) fn snippet(text: &str, words: &[String]) -> String {
     let score = |line: &str| {
         let line = plain(line);
         words.iter().filter(|w| contains(&line, w)).count()
@@ -442,7 +442,7 @@ fn snippet(text: &str, words: &[String]) -> String {
     shorten(best.trim(), 160)
 }
 
-fn shorten(text: &str, most: usize) -> String {
+pub(crate) fn shorten(text: &str, most: usize) -> String {
     match text.chars().count() > most {
         true => text.chars().take(most - 1).collect::<String>() + "…",
         false => text.into(),
@@ -488,7 +488,12 @@ impl Reading {
         Self { material, linked, earlier, pages: Vec::new() }
     }
 
-    /// `vision` is whether the model can look at pictures.
+    /// Only to read pages, when a helper does the searching.
+    pub fn close_tools(&self, vision: bool) -> Vec<Value> {
+        self.tools(vision).split_off(2.min(self.tools(vision).len()))
+    }
+
+    /// `vision` is whether some model can look at pictures.
     pub fn tools(&self, vision: bool) -> Vec<Value> {
         if self.material.is_none() {
             return Vec::new();

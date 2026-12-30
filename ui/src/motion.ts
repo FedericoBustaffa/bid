@@ -94,3 +94,42 @@ export function fly(message: HTMLElement, from: DOMRect) {
     .animate([{ transform: `translate(${from.left - to.left}px, ${from.top - to.top}px)`, opacity: 0.5 }, { transform: "none", opacity: 1 }], { duration: 480, easing: "cubic-bezier(.2, .8, .2, 1)" })
     .finished.then(done, done);
 }
+
+/** How long a dialog takes to leave, as in the style sheet. */
+const LEAVING = 160;
+
+/**
+ * Lets every dialog be seen leaving: closing marks it, and it closes once it has faded.
+ * Opening is animated by the style sheet alone.
+ */
+export function animateDialogs() {
+  for (const dialog of document.querySelectorAll("dialog")) {
+    const close = dialog.close.bind(dialog);
+    const showModal = dialog.showModal.bind(dialog);
+    let leaving = 0;
+    const stay = () => {
+      clearTimeout(leaving);
+      leaving = 0;
+      delete dialog.dataset.closing;
+    };
+    dialog.close = (value) => {
+      if (still()) return close(value);
+      if (!dialog.open || leaving) return;
+      dialog.dataset.closing = "";
+      leaving = window.setTimeout(() => {
+        stay();
+        close(value);
+      }, LEAVING);
+    };
+    // Opened again while leaving: it stays.
+    dialog.showModal = () => {
+      stay();
+      showModal();
+    };
+    // Escape closes without asking `close`.
+    dialog.addEventListener("cancel", (event) => {
+      event.preventDefault();
+      dialog.close();
+    });
+  }
+}
