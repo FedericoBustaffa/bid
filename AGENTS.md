@@ -1,8 +1,10 @@
 # Break It Down: build it and run it
 
 For coding agents helping someone try this app. It is a desktop study tutor (Rust and
-Tauri 2, with a TypeScript interface). It is run from a terminal, there is nothing to install
-for the app itself. `README.md` says what it does, `DESIGN.md` why.
+Tauri 2, with a TypeScript interface). `README.md` says what it does, `DESIGN.md` why.
+
+On Windows, the installer from the [latest release](https://github.com/FedericoBustaffa/bid/releases/latest)
+is enough: skip to step 3. The steps before it build the app from source and run it from a terminal.
 
 ## Rules
 
@@ -61,7 +63,8 @@ To update later: `git pull`, then the same two commands.
 
 1. In Settings, Providers, paste an API key of your own for OpenRouter, Google, OpenAI or
    Anthropic. It is kept in the system's keyring. You pay the provider for what you use, and the
-   app shows the cost of each chat.
+   app shows the cost of each chat. Instead of a key, you can use a ChatGPT plan, or the
+   Antigravity or Claude Code CLI: see `README.md`.
 2. Click the model's name at the top to choose a model.
 3. Start with New lesson, and name a topic. Folders and Sync in Settings are optional.
 
@@ -99,6 +102,6 @@ what the person was doing. Leave out keys and chats.
 
 ## Removing it
 
-Delete this folder, and `dev.breakitdown.desktop`, which holds the chats and settings:
+Delete this folder, or uninstall the app in Windows' settings, and delete `dev.breakitdown.desktop`, which holds the chats and settings:
 in `~/.local/share`, `~/.config` and `~/.cache` on Linux, `%APPDATA%` and `%LOCALAPPDATA%` on Windows,
 `~/Library/Application Support`, `~/Library/Caches` and `~/Library/WebKit` on macOS. Remove saved keys first, in Settings.

@@ -88,6 +88,19 @@ which is paid per use. Only tried on Windows. This app is not made or endorsed b
 
 ## Get started
 
+### Download
+
+From the [latest release](https://github.com/FedericoBustaffa/bid/releases/latest):
+
+- **Windows** 10 or 11: run `BreakItDown_…_x64-setup.exe`. It is not signed, so Windows may ask you to
+  confirm (More info, Run anyway). The installed app offers each new version with an **Update** button.
+- **Android** 10 or later, optional, for handwriting: `break-it-down.apk`. It goes with the desktop
+  app and doesn't run the tutor by itself.
+
+There is no download for Linux or macOS yet: build it from source.
+
+### Build from source
+
 You need Git, Node.js 22.12 or later, the latest stable Rust, and your system's build tools.
 [AGENTS.md](AGENTS.md) lists them for each system: follow it yourself, or ask your coding agent to.
 
@@ -98,15 +111,9 @@ npm ci
 npm run tauri build -- --no-bundle # the program: target/release/bid
 ```
 
+On macOS (14.5 or later), `npm run tauri build` also makes the app and its `.dmg`.
+
 Then open Settings, Providers, choose how to reach a model, and start a **New lesson**.
-
-Windows and macOS (14.5 or later) installers: start the Build workflow on GitHub, by hand, and
-download the installer from its page. It is not signed, so the first time Windows asks you to
-confirm (More info, Run anyway), and macOS wants it allowed in System Settings, Privacy & Security.
-
-An installed copy on Windows offers each new version with an **Update** button. To publish one,
-raise `version` in `src-tauri/tauri.conf.json`, push, start the Build workflow with the release box
-ticked, and publish the draft it leaves on the Releases page.
 
 ### Optional
 
@@ -127,9 +134,8 @@ asking for a password.
 To write by hand, press Handwriting in a chat, with the tablet or phone on the same network, and
 scan the code in one of two ways:
 
-- **With the Android app** (Android 10 or later). No warnings, and no firewall to set up. Build it with
-  `ANDROID_HOME=… android/build.sh`, which says what it needs, and install
-  `android/build/break-it-down.apk` on the device.
+- **With the Android app**, from the [latest release](https://github.com/FedericoBustaffa/bid/releases/latest).
+  No warnings, and no firewall to set up.
 - **With the browser**, on any device. It warns about the certificate, because your computer made
   it, and a firewall must let port 8443 in from that network.
 
@@ -185,5 +191,15 @@ cargo test -p bid -- --ignored  # keyring test, needs a desktop session
 - `ui/`: the interface.
 
 [DESIGN.md](DESIGN.md) says why it works this way.
+
+`ANDROID_HOME=… android/build.sh` builds the Android app; the script says what it needs. It is signed
+with your own key, so it can't be installed over the released one: remove that first.
+
+### Releases
+
+1. Raise `version` in `src-tauri/tauri.conf.json` and push.
+2. On GitHub, start the Build workflow with the release box ticked. It leaves a draft with the
+   Windows installer and `latest.json`, which installed copies read to find updates.
+3. Add `break-it-down.apk` to the draft, then publish it.
 
 <sub>The screenshots show the interface with made-up example data.</sub>

@@ -1,5 +1,4 @@
-# Tests on each system and makes the installers. Only when asked: on a private
-# repository, minutes on Windows and above all on macOS count for more.
+# Tests on each system and makes the installers. Only when asked, by hand.
 name: Build
 on:
   workflow_dispatch:

@@ -252,11 +252,12 @@ bid-data/
 3. Teach mode and note review. (built 2026-12-29)
 4. Practice mode with the code editor and tests. (built 2026-12-29)
 5. Visual panel. (built 2026-12-29)
-6. Handwriting companion: tablet and phone pages (built 2026-12-29), Android app.
+6. Handwriting companion: tablet and phone pages (built 2026-12-29), Android app (built).
 
 The `Learning/` folder is deleted only after you have checked the import.
 
-## 9. Open questions
+## 9. Answered questions
 
-- Is paying per token acceptable, or must an existing subscription be usable?
-- Which operating systems must the app run on?
+- Paying per token or an existing subscription: both (API keys; ChatGPT plan, Antigravity and
+  Claude Code).
+- Operating systems: Linux, Windows and macOS, with an Android companion.
