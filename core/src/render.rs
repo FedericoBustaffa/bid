@@ -387,6 +387,9 @@ mod tests {
     #[test]
     fn markdown_leaves_formulas_alone() {
         assert!(done(r"$a_1 * b_2 * c_1$ and $a_{ij}_k$").contains(&inline("a_1 * b_2 * c_1")));
+        // A new line at each relation, as handwriting is written down, doesn't end the formula.
+        assert_eq!(done("$$\na = b\n= c\n- d\n$$"), format!("<p>{}</p>\n", block("a = b\n= c\n- d")));
+        assert!(done("$$\n\\begin{align*}\na &= b \\\\\n&= c\n\\end{align*}\n$$").contains("a &amp;= b \\\\\n&amp;= c"));
         assert!(done("$$\\begin{pmatrix} 1 & 2 \\\\ 3 & 4 \\end{pmatrix}$$").contains(r"1 &amp; 2 \\ 3"));
         assert!(done("| a | b |\n|---|---|\n| $|x|$ | $P(A|B)$ |").contains(&inline("P(A|B)")));
         assert!(done("**$x$** b").contains(&format!("<strong>{}</strong>", inline("x"))));
