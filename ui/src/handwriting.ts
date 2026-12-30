@@ -109,7 +109,13 @@ function review(chat: Desk, paper: Paper) {
   const image = $("reading-picture").querySelector("img")!;
   image.src = paper.picture;
   image.toggleAttribute("data-large", false);
-  if (!large.open) large.showModal();
+  if (!large.open) {
+    large.showModal();
+    // It grows out of the card, which is what was pressed.
+    const card = paper.node.getBoundingClientRect();
+    const part = (at: number, start: number, size: number) => `${((at - start) / size) * 100}%`;
+    large.style.setProperty("--from", `${part(card.left + card.width / 2, large.offsetLeft, large.offsetWidth)} ${part(card.top + card.height / 2, large.offsetTop, large.offsetHeight)}`);
+  }
   paper.update();
   $("reading-text").focus();
 }
@@ -129,16 +135,6 @@ function startReview() {
   };
   const image = $("reading-picture").querySelector("img")!;
   image.onclick = () => image.toggleAttribute("data-large");
-  const page = (on: boolean) => {
-    $("reading-picture").hidden = !on;
-    $("reading-page").setAttribute("aria-pressed", String(on));
-  };
-  page(localStorage.getItem("reading-page") !== "off");
-  $("reading-page").onclick = () => {
-    const on = $("reading-picture").hidden === true;
-    page(on);
-    localStorage.setItem("reading-page", on ? "on" : "off");
-  };
   $("reading-again").onclick = () => { if (reviewed) read(reviewed.chat, reviewed.paper); };
   $("reading-close").onclick = () => large.close();
   large.addEventListener("close", () => { reviewed = null; });
@@ -162,7 +158,8 @@ function paper(chat: Desk, id: string, picture: string, note: string): Paper {
   const again = button("Read again", () => read(chat, made));
   const side = element("div", "paper-text");
   const row = element("div", "row");
-  const enlarge = button("Review", () => review(chat, made));
+  const enlarge = button("Edit", () => review(chat, made));
+  enlarge.className = "primary";
   enlarge.title = "Open it in large, with the LaTeX and the output side by side";
   row.append(state, enlarge, again, button("Remove", () => {
     chat.papers = chat.papers.filter((p) => p !== made);

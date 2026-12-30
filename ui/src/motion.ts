@@ -95,7 +95,7 @@ export function fly(message: HTMLElement, from: DOMRect) {
     .finished.then(done, done);
 }
 
-/** How long a dialog takes to leave, as in the style sheet. */
+/** How long a dialog takes to leave, as in the style sheet, unless its `data-leaving` says otherwise. */
 const LEAVING = 160;
 
 /** The open dialogs, the last one on top. */
@@ -129,7 +129,7 @@ export function animateDialogs() {
       leaving = window.setTimeout(() => {
         stay();
         close(value);
-      }, LEAVING);
+      }, Number(dialog.dataset.leaving ?? LEAVING));
     };
     // Opened again while leaving: it stays.
     dialog.showModal = () => {

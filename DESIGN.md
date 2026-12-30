@@ -182,7 +182,7 @@ bid-data/
   The tablet or phone that scans it can send pages to that chat.
   - Devices (agreed): an Android tablet with its pen, an Android phone.
   - Reading: a page is transcribed by the chat's vision model, mistakes included. The student fixes
-    what was misread, next to the picture, and then sends it. Review opens the page in large, with
+    what was misread, next to the picture, and then sends it. Edit opens the page in large, with
     the LaTeX and its output side by side. The tutor gets the text and,
     with that message only, the picture. Only the text is saved and synced.
   - Network (agreed): only devices on the same private network, never through the internet.

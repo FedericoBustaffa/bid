@@ -205,14 +205,19 @@ p.job::before { content: "✓"; }
 .paper .row .hint { flex: 1; margin: 0; }
 .paper .row button { white-space: nowrap; }
 /* A page in large: the handwriting above, and below it the LaTeX next to how it looks. */
-#reading { width: min(110rem, 96vw); height: 92vh; max-width: none; max-height: none; padding: 16px; }
-#reading[open] { display: flex; flex-direction: column; gap: 12px; }
+#reading { width: 80vw; height: 80vh; max-width: none; max-height: none; padding: 16px; }
+/* Grows out of its card at the bottom of the chat, and goes back into it. `--from` is where that is. */
+#reading[open] { display: flex; flex-direction: column; gap: 12px; transform-origin: var(--from, 50% 100%); animation: grow .32s cubic-bezier(.2, .8, .2, 1); }
+#reading[data-closing] { animation: shrink .26s cubic-bezier(.5, 0, .8, .3) forwards; }
+#reading[data-closing]::backdrop { animation-duration: .26s; }
+@keyframes grow { from { opacity: 0; transform: scale(.15); } }
+@keyframes shrink { 60% { opacity: 1; } to { opacity: 0; transform: scale(.15); } }
+@media (prefers-reduced-motion: reduce) { #reading[open] { animation: none; } }
 #reading header { display: flex; align-items: center; gap: 8px; }
 #reading h2 { margin: 0; font-size: 1.0625rem; white-space: nowrap; }
 #reading-state { flex: 1; margin: 0 8px; }
 #reading-state[data-error] { color: var(--bad); }
 #reading header button { white-space: nowrap; }
-#reading-page[aria-pressed=true] { background: var(--raised); }
 /* Its edge can be dragged. */
 #reading-picture { flex: none; height: 32vh; min-height: 80px; max-height: 60vh; overflow: auto; resize: vertical; background: #fff; border-radius: 8px; }
 #reading-picture img { display: block; width: 100%; height: 100%; object-fit: contain; cursor: zoom-in; }
