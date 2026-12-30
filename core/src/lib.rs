@@ -3,6 +3,7 @@
 pub mod abilities;
 pub mod antigravity;
 pub mod chatgpt;
+pub mod claude_code;
 pub mod coding;
 pub mod config;
 pub mod exam;

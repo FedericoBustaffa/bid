@@ -32,12 +32,12 @@ use tokio::{
 };
 
 /// The name of the app's MCP server. `agy` calls its tools `mcp_tutor_<tool>`.
-const SERVER: &str = "tutor";
+pub(crate) const SERVER: &str = "tutor";
 const EFFORTS: [&str; 4] = ["low", "medium", "high", "xhigh"];
 /// How long `agy` may say nothing.
-const PATIENCE: Duration = Duration::from_secs(600);
+pub(crate) const PATIENCE: Duration = Duration::from_secs(600);
 /// How many times the model may use tools in one reply.
-const CALLS: usize = 64;
+pub(crate) const CALLS: usize = 64;
 
 /// Whether to use Antigravity on this device, and where its program is. Never synced.
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -132,6 +132,14 @@ fn prompt(history: &[Message]) -> Vec<Value> {
         let (kind, data) = url.strip_prefix("data:")?.split_once(";base64,")?;
         Some(json!({ "type": "image", "mimeType": kind, "data": data }))
     };
+    let pictures: Vec<Value> = history.iter().flat_map(|m| &m.pictures).filter_map(picture).collect();
+    let mut parts = vec![json!({ "type": "text", "text": transcript(history, !pictures.is_empty()) })];
+    parts.extend(pictures);
+    parts
+}
+
+/// The text of that message.
+pub(crate) fn transcript(history: &[Message], pictures: bool) -> String {
     let mut text = match history {
         [only] => only.whole(),
         _ => {
@@ -146,24 +154,21 @@ fn prompt(history: &[Message]) -> Vec<Value> {
             all
         }
     };
-    let pictures: Vec<Value> = history.iter().flat_map(|m| &m.pictures).filter_map(picture).collect();
-    if !pictures.is_empty() {
+    if pictures {
         text += "\n\nThe pictures attached are the student's handwriting.";
     }
-    let mut parts = vec![json!({ "type": "text", "text": text })];
-    parts.extend(pictures);
-    parts
+    text
 }
 
 /// A tool call waiting for its answer.
-struct Call {
-    name: String,
-    arguments: String,
-    answer: oneshot::Sender<ToolResult>,
+pub(crate) struct Call {
+    pub name: String,
+    pub arguments: String,
+    pub answer: oneshot::Sender<ToolResult>,
 }
 
 /// Serves the tools until dropped. Only requests with the token are answered.
-async fn serve(list: Value, token: String, calls: mpsc::Sender<Call>) -> Result<(String, JoinSet<()>), String> {
+pub(crate) async fn serve(list: Value, token: String, calls: mpsc::Sender<Call>) -> Result<(String, JoinSet<()>), String> {
     let listener = TcpListener::bind("127.0.0.1:0").await.map_err(|e| format!("Can't serve the tutor's tools: {e}"))?;
     let address = format!("http://{}/mcp", listener.local_addr().map_err(|e| e.to_string())?);
     let mut server = JoinSet::new();
@@ -217,7 +222,7 @@ async fn answer(request: Request<Incoming>, list: Value, token: String, calls: m
     Ok(reply(200, body.to_string()))
 }
 
-fn mcp_tools(list: &Value) -> Vec<Value> {
+pub(crate) fn mcp_tools(list: &Value) -> Vec<Value> {
     let tools = list.as_array().into_iter().flatten();
     tools.map(|t| &t["function"]).map(|f| json!({ "name": f["name"], "description": f["description"], "inputSchema": f["parameters"] })).collect()
 }
@@ -245,16 +250,16 @@ fn permission(params: &Value, ours: &[String]) -> Value {
 
 /// The text of the reply as it arrives.
 #[derive(Default)]
-struct Writing {
+pub(crate) struct Writing {
     /// Which of the model's messages is being written.
     message: String,
     /// A tool was used since the last text.
-    used_tool: bool,
+    pub used_tool: bool,
 }
 
 impl Writing {
     /// Remarks written before using tools give place to the answer, as with other providers.
-    fn add(&mut self, text: &mut String, message: &str, piece: &str) {
+    pub(crate) fn add(&mut self, text: &mut String, message: &str, piece: &str) {
         if piece.is_empty() {
             return;
         }
@@ -385,7 +390,7 @@ fn explain(error: &Value) -> String {
 }
 
 /// Removed with all it holds when dropped.
-struct Folder(PathBuf);
+pub(crate) struct Folder(pub PathBuf);
 
 impl Drop for Folder {
     fn drop(&mut self) {

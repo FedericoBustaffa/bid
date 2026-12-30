@@ -217,6 +217,17 @@ bid-data/
   of training. The text goes in the message box, to be checked.
 - **Antigravity** (built): a Google AI plan through the person's own `agy`, over the Agent Client
   Protocol, with the tutor's tools served to it by MCP. Anything else it asks to do is refused.
+- **Claude Code** (built): the person's own `claude`, installed and signed in by them, run unchanged
+  through `claude -p` with JSON lines in and out. The tutor's tools are served to it as to `agy`.
+  - Tools: `--tools ""` removes the built-in ones, `--strict-mcp-config` other MCP servers, and
+    `dontAsk` refuses what isn't named. If it still starts with any other tool, the reply is stopped.
+  - Settings: the person's own are loaded, since how they sign in may be there, but not their hooks,
+    skills, `CLAUDE.md` or memory. `--bare` would ignore a plan's sign-in, and `--safe-mode` turns
+    off the tutor's tools too.
+  - Models: it can't list them, so the app offers its names for the newest of each family.
+  - Cost: shown only when it says that an API key is used. With a plan its figure isn't what is paid.
+  - Terms: the app doesn't include or install it, offers no Claude sign-in, and says in plain words
+    that it runs Claude Code, with no logos. See its [legal page](https://code.claude.com/docs/en/legal-and-compliance).
 - **ChatGPT plan** (built): OpenAI's sign-in for open-source and local apps, as a provider of its
   own next to the API key. Requests go to the Responses API with the plan's token.
 - **Providers:** API keys of OpenRouter, Google, OpenAI and Anthropic (built). OpenAI is used
@@ -224,7 +235,8 @@ bid-data/
   last two don't report prices, so the app has their price lists of December 2026. Each chat keeps
   the provider, model and thinking level of its last reply and can switch at any time; new chats
   start with the models chosen in Settings. Subscriptions where allowed;
-  third-party apps can't use Claude Pro or Max logins.
+  third-party apps can't offer a Claude sign-in of their own, so a Claude plan works only through
+  Claude Code.
 
 ## 7. Technology (proposed)
 

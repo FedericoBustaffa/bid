@@ -23,7 +23,7 @@ interface Recorded { html: string; entries: string[]; undone: boolean }
 interface Plan { topic: Topic; current: string | null; proposed: boolean }
 interface Hit extends Summary { message: string | null; around: string }
 interface Shown { id: string; source: string; editable: boolean; role: "user" | "assistant"; html: string; provider: Provider | null; model: string | null; effort: string | null; usage: Usage | null; incomplete: string | null; lesson: string | null; note: string | null; files: string[]; exam: Progress | null; exercise: Exercise | null; visuals: Visual[]; records: Recorded[]; plan: Plan | null; pages: PageRef[]; roles: Roles | null; jobs: Job[] }
-type Provider = "openrouter" | "google" | "openai" | "anthropic" | "chatgpt" | "antigravity";
+type Provider = "openrouter" | "google" | "openai" | "anthropic" | "chatgpt" | "antigravity" | "claudecode";
 interface Choice { provider: Provider; model: string; effort?: string | null }
 /** The models next to the tutor's. Without one, the tutor's does its work. */
 interface Roles { helper?: Choice | null; vision?: Choice | null }
@@ -60,7 +60,7 @@ const blank = (lesson: string | null = null, note: string | null = null, exam = 
 let chat = blank();
 /** Chats with a reply on its way, which go on while another one is open. */
 const busy = new Map<string, Chat>();
-const providerNames: Record<Provider, string> = { openrouter: "OpenRouter", google: "Google", openai: "OpenAI", anthropic: "Anthropic", chatgpt: "ChatGPT", antigravity: "Antigravity" };
+const providerNames: Record<Provider, string> = { openrouter: "OpenRouter", google: "Google", openai: "OpenAI", anthropic: "Anthropic", chatgpt: "ChatGPT", antigravity: "Antigravity", claudecode: "Claude Code CLI" };
 const models = new Map<Provider, Model[]>();
 /** The list open in the picker. */
 let tab: Provider = "openrouter";
@@ -854,7 +854,7 @@ function drawUsage() {
 const money = (cost: number) => `$${cost.toFixed(cost && cost < 0.01 ? 4 : 2)}`;
 
 const planName = (provider: Provider | null) =>
-  provider === "chatgpt" ? "ChatGPT plan" : provider === "antigravity" ? "Antigravity plan" : "";
+  provider === "chatgpt" ? "ChatGPT plan" : provider === "antigravity" ? "Antigravity plan" : provider === "claudecode" ? "billed through Claude Code" : "";
 
 const effortName = (effort: string) => ({ none: "off", xhigh: "very high" })[effort] ?? effort;
 
@@ -970,6 +970,8 @@ async function showTab(provider: Provider) {
   }));
   $("model-note").textContent = provider === "antigravity"
     ? "These count against your Antigravity quota. Google may use these chats to improve its products: see Antigravity's terms."
+    : provider === "claudecode"
+    ? "These run Claude Code, and are billed to whatever it is signed in with: a plan's limits, or an API key."
     : provider === "chatgpt"
     ? "These count against your ChatGPT plan's usage limits."
     : provider === "google"
@@ -993,7 +995,7 @@ function drawKeys(keys: KeyState[]) {
 function keyForm(state: KeyState): HTMLElement {
   connect(state);
   if (state.provider === "chatgpt") return planForm(state);
-  if (state.provider === "antigravity") return antigravityForm(state);
+  if (state.provider === "antigravity" || state.provider === "claudecode") return programForm(state, state.provider);
   return apiKeyForm(state, `key-${state.provider}`, async (key) => {
     const next = await invoke<KeyState>("set_key", { provider: state.provider, key });
     models.delete(state.provider); // the list depends on the key
@@ -1088,8 +1090,14 @@ function planForm(state: KeyState, problem = ""): HTMLElement {
   return box;
 }
 
+const programs = {
+  antigravity: { command: "set_antigravity", program: "agy", label: "Antigravity (your Google AI plan)", about: "Uses the agy program on this computer." },
+  claudecode: { command: "set_claude_code", program: "claude", label: "Use Claude Code CLI", about: "Runs Claude Code: the claude program on this computer." },
+};
+
 /** A switch and the program's path: the sign-in is the program's own business. */
-function antigravityForm(state: KeyState): HTMLElement {
+function programForm(state: KeyState, provider: keyof typeof programs): HTMLElement {
+  const { command, program, label: title, about } = programs[provider];
   connect(state);
   const form = element("form", "key") as HTMLFormElement;
   const toggle = document.createElement("input");
@@ -1097,23 +1105,23 @@ function antigravityForm(state: KeyState): HTMLElement {
   toggle.setAttribute("role", "switch");
   toggle.checked = state.saved;
   const label = element("label", "switch") as HTMLLabelElement;
-  label.append(toggle, "Antigravity (your Google AI plan)");
+  label.append(toggle, title);
   const path = document.createElement("input");
   path.value = state.account ?? "";
-  path.placeholder = "Path of the agy program";
+  path.placeholder = `Path of the ${program} program`;
   path.spellcheck = false;
-  path.setAttribute("aria-label", "Path of the agy program");
+  path.setAttribute("aria-label", `Path of the ${program} program`);
   const save = element("button", "primary", "Save");
   const row = element("div", "field");
   row.append(path, save);
   const note = element("p", "hint", state.error
-    ?? (state.saved ? "On. It uses the sign-in of the agy program." : "Uses the agy program on this computer. Run it once in a terminal to sign in."));
+    ?? (state.saved ? `On. It uses the sign-in of the ${program} program.` : `${about} Run it once in a terminal to sign in.`));
   const store = async () => {
     try {
-      const next = await invoke<KeyState>("set_antigravity", { enabled: toggle.checked, path: path.value });
-      models.delete("antigravity");
-      form.replaceWith(antigravityForm(next));
-      if (next.saved && !next.error) loadModels("antigravity").catch(fail);
+      const next = await invoke<KeyState>(command, { enabled: toggle.checked, path: path.value });
+      models.delete(provider);
+      form.replaceWith(programForm(next, provider));
+      if (next.saved && !next.error) loadModels(provider).catch(fail);
       else drawChoice();
     } catch (e) {
       note.textContent = String(e);

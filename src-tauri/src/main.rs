@@ -3,7 +3,7 @@
 mod microphone;
 
 use bid_core::{
-    antigravity,
+    antigravity, claude_code,
     chatgpt::{self, Access, Account},
     coding::{self, Exercise, Report, Workshop},
     abilities::{self, Ready, Ways},
@@ -383,12 +383,13 @@ async fn api_key(app: &App, provider: Provider) -> Result<Option<String>, String
     if provider == Provider::ChatGPT {
         return plan_token(app).await;
     }
-    if provider == Provider::Antigravity {
-        let setup = antigravity::Setup::load(&app.local).map_err(text)?;
-        if !setup.enabled {
+    if let Some(program) = own_program(app, provider) {
+        let (enabled, program, _) = program?;
+        if !enabled {
             return Ok(None);
         }
-        let program = setup.program().ok_or("The `agy` program was not found. Give its path in Settings.")?;
+        let name = if provider == Provider::Antigravity { "agy" } else { "claude" };
+        let program = program.ok_or_else(|| format!("The `{name}` program was not found. Give its path in Settings."))?;
         return Ok(Some(program.to_string_lossy().into_owned()));
     }
     let from_environment = environment_key(provider).map(|(_, key)| key);
@@ -398,17 +399,28 @@ async fn api_key(app: &App, provider: Provider) -> Result<Option<String>, String
     }
 }
 
+/// For a provider that is a program of the person's: whether it is on, where it was found,
+/// and the path they gave.
+fn own_program(app: &App, provider: Provider) -> Option<Result<(bool, Option<PathBuf>, String), String>> {
+    Some(match provider {
+        Provider::Antigravity => antigravity::Setup::load(&app.local).map(|s| (s.enabled, s.program(), s.path)),
+        Provider::ClaudeCode => claude_code::Setup::load(&app.local).map(|s| (s.enabled, s.program(), s.path)),
+        _ => return None,
+    }
+    .map_err(text))
+}
+
 async fn key_state(app: &App, provider: Provider) -> KeyState {
-    // For Antigravity, `saved` says it is on and `account` where its program is.
-    if provider == Provider::Antigravity {
-        let (setup, error) = match antigravity::Setup::load(&app.local) {
-            Ok(setup) => (setup, None),
-            Err(e) => (Default::default(), Some(e.to_string())),
+    // For such a program, `saved` says it is on and `account` where it is.
+    if let Some(found) = own_program(app, provider) {
+        let (enabled, program, path, error) = match found {
+            Ok((enabled, program, path)) => (enabled, program, path, None),
+            Err(e) => (false, None, String::new(), Some(e)),
         };
-        let program = setup.program().map(|p| p.to_string_lossy().into_owned());
-        let error = error.or_else(|| (setup.enabled && program.is_none()).then(|| "The program was not found. Give its path.".into()));
-        let account = program.or_else(|| Some(setup.path.clone()).filter(|p| !p.is_empty()));
-        return KeyState { provider, name: provider.name(), saved: setup.enabled, variable: None, error, account };
+        let program = program.map(|p| p.to_string_lossy().into_owned());
+        let error = error.or_else(|| (enabled && program.is_none()).then(|| "The program was not found. Give its path.".into()));
+        let account = program.or_else(|| Some(path).filter(|p| !p.is_empty()));
+        return KeyState { provider, name: provider.name(), saved: enabled, variable: None, error, account };
     }
     if provider == Provider::ChatGPT {
         let (account, error) = match saved_account().await {
@@ -460,6 +472,18 @@ async fn set_antigravity(app: State<'_, App>, enabled: bool, path: String) -> Re
     Ok(key_state(&app, Provider::Antigravity).await)
 }
 
+/// The same for Claude Code.
+#[tauri::command]
+async fn set_claude_code(app: State<'_, App>, enabled: bool, path: String) -> Result<KeyState, String> {
+    let mut path = path.trim().to_string();
+    let found = claude_code::Setup::default().program();
+    if found.is_some_and(|p| p.to_string_lossy() == path) {
+        path.clear();
+    }
+    claude_code::Setup { enabled, path }.save(&app.local).map_err(text)?;
+    Ok(key_state(&app, Provider::ClaudeCode).await)
+}
+
 #[tauri::command]
 fn cancel_sign_in(app: State<'_, App>) {
     if let Some(cancel) = app.signing_in.lock().unwrap().take() {
@@ -485,6 +509,7 @@ async fn sign_out(app: State<'_, App>) -> Result<KeyState, String> {
 fn missing(provider: Provider, otherwise: &str) -> String {
     match provider {
         Provider::Antigravity => format!("Turn on Antigravity in Settings, {otherwise}."),
+        Provider::ClaudeCode => format!("Turn on Claude Code CLI in Settings, {otherwise}."),
         Provider::ChatGPT => format!("Sign in with ChatGPT in Settings, {otherwise}."),
         _ => format!("Add your {} API key in Settings, {otherwise}.", provider.name()),
     }
@@ -1529,10 +1554,13 @@ fn main() {
             let mut clients = HashMap::new();
             // Folders of replies cut off when the app was closed.
             let agy = cache.with_file_name("antigravity");
+            let claude = cache.with_file_name("claude-code");
             let _ = std::fs::remove_dir_all(&agy);
+            let _ = std::fs::remove_dir_all(&claude);
             for provider in Provider::ALL {
                 let base = match provider {
                     Provider::Antigravity => agy.to_string_lossy().into_owned(),
+                    Provider::ClaudeCode => claude.to_string_lossy().into_owned(),
                     _ => debug_var("BID_BASE_URL").unwrap_or_else(|| provider.base_url().into()),
                 };
                 clients.insert(provider, Client::new(provider, base)?);
@@ -1559,7 +1587,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            start, sync_now, check_update, install_update, set_repository, current_choice, sessions, open_session, rename_session, search_sessions, export_session, delete_session, fonts, models, set_choice, set_key, voice_key, set_voice_key, start_recording, finish_recording, cancel_recording, sign_in, cancel_sign_in, sign_out, set_antigravity, open_link, stop, send, run_code, visual_tried, save_visual, networks, pair, seek_devices, unpair, read_handwriting, preview,
+            start, sync_now, check_update, install_update, set_repository, current_choice, sessions, open_session, rename_session, search_sessions, export_session, delete_session, fonts, models, set_choice, set_key, voice_key, set_voice_key, start_recording, finish_recording, cancel_recording, sign_in, cancel_sign_in, sign_out, set_antigravity, set_claude_code, open_link, stop, send, run_code, visual_tried, save_visual, networks, pair, seek_devices, unpair, read_handwriting, preview,
             knowledge, sheet, correct, undo, import_learning, lesson_map, folder_state, set_folder, find_files, extra_folders, add_folder, remove_folder, page_picture
         ])
         .run(tauri::generate_context!())

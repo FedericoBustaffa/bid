@@ -61,6 +61,7 @@ And also:
 | OpenRouter, Google, OpenAI, Anthropic | An API key | Per use, to the provider |
 | ChatGPT plan | Sign in from Settings (preview) | Your plan's limits |
 | Google AI plan | The Antigravity CLI, signed in | Your plan's limits |
+| Claude Code | The Claude Code CLI, signed in | What it is signed in with: a plan's limits, or an API key |
 
 A chat can use three models: a strong one as the tutor, a cheap one as its helper, and one that
 reads handwriting and figures. Choose them in Settings, Models, or in the bar below a chat.
@@ -77,6 +78,13 @@ For a Google AI plan, install the [Antigravity CLI](https://antigravity.google/d
 `agy` once to sign in, then turn on Antigravity in Settings, Providers. The app runs that program
 and never sees the sign-in. It gets its own empty settings and folder for each reply, and may use
 only the tutor's tools. Only tried on Linux.
+
+To use Claude Code, [install it](https://code.claude.com/docs/en/setup) yourself, run `claude` once
+to sign in, then turn on "Use Claude Code CLI" in Settings, Providers. The app runs that program
+unchanged (`claude -p`) and never sees the sign-in. For the tutor its built-in tools are off, and so
+are your hooks, skills, MCP servers and `CLAUDE.md` files: it may use only the tutor's tools, and
+saves no session. If `ANTHROPIC_API_KEY` is set where the app starts, Claude Code may use that key,
+which is paid per use. Only tried on Windows. This app is not made or endorsed by Anthropic.
 
 ## Get started
 

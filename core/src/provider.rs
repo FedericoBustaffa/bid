@@ -24,10 +24,12 @@ pub enum Provider {
     /// A Google AI plan, through the person's own `agy` program. Its "key" is the
     /// program's path, and its base address a folder for it.
     Antigravity,
+    /// Claude, through the person's own `claude` program, with the same two as Antigravity.
+    ClaudeCode,
 }
 
 impl Provider {
-    pub const ALL: [Provider; 6] = [Provider::OpenRouter, Provider::Google, Provider::OpenAI, Provider::Anthropic, Provider::ChatGPT, Provider::Antigravity];
+    pub const ALL: [Provider; 7] = [Provider::OpenRouter, Provider::Google, Provider::OpenAI, Provider::Anthropic, Provider::ChatGPT, Provider::Antigravity, Provider::ClaudeCode];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -37,6 +39,7 @@ impl Provider {
             Provider::Anthropic => "Anthropic",
             Provider::ChatGPT => "ChatGPT",
             Provider::Antigravity => "Antigravity",
+            Provider::ClaudeCode => "Claude Code",
         }
     }
 
@@ -46,7 +49,7 @@ impl Provider {
             Provider::Google => "https://generativelanguage.googleapis.com/v1beta",
             Provider::OpenAI | Provider::ChatGPT => "https://api.openai.com/v1",
             Provider::Anthropic => "https://api.anthropic.com/v1",
-            Provider::Antigravity => "",
+            Provider::Antigravity | Provider::ClaudeCode => "",
         }
     }
 
@@ -57,7 +60,7 @@ impl Provider {
             Provider::Google => &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
             Provider::OpenAI => &["OPENAI_API_KEY"],
             Provider::Anthropic => &["ANTHROPIC_API_KEY"],
-            Provider::ChatGPT | Provider::Antigravity => &[],
+            Provider::ChatGPT | Provider::Antigravity | Provider::ClaudeCode => &[],
         }
     }
 
@@ -67,7 +70,7 @@ impl Provider {
             Provider::Google => "openai/chat/completions",
             Provider::OpenAI | Provider::ChatGPT => "responses",
             Provider::Anthropic => "messages",
-            Provider::Antigravity => "",
+            Provider::Antigravity | Provider::ClaudeCode => "",
         }
     }
 }
@@ -157,6 +160,7 @@ impl Client {
         match self.provider {
             Provider::OpenRouter => self.openrouter_models().await,
             Provider::Antigravity => crate::antigravity::models(key.unwrap_or_default()).await,
+            Provider::ClaudeCode => Ok(crate::claude_code::models()),
             Provider::Google => self.google_models(key.unwrap_or_default()).await,
             Provider::OpenAI => Ok(openai::models(&self.list("models", key.unwrap_or_default()).await?)),
             Provider::ChatGPT => Ok(openai::plan_models(&self.list("models", key.unwrap_or_default()).await?)),
@@ -260,6 +264,8 @@ impl Client {
             result = async {
                 if self.provider == Provider::Antigravity {
                     crate::antigravity::chat(key, self.base.as_ref(), model, effort, system, history, tools, &mut on_text, &mut reply).await
+                } else if self.provider == Provider::ClaudeCode {
+                    crate::claude_code::chat(key, self.base.as_ref(), model, effort, system, history, tools, &mut on_text, &mut reply).await
                 } else {
                     self.stream(key, model, effort, system, history, tools, &mut on_text, &mut reply).await
                 }
