@@ -27,21 +27,25 @@ and notes your misconceptions. Math and code are drawn properly.
 
 <img src="docs/screenshots/tutor.png" alt="The tutor explaining the cost of search with formulas, then asking a question">
 
+**Shows you, with a helper.** The strong model teaches, and hands the long work to a cheaper one:
+searching your files, and making interactive visuals and exercises. You always see what it is doing.
+
+<img src="docs/screenshots/helper.png" alt="An interactive visual of two search trees next to the chat, while the helper searches the slides">
+
 **Has you write code.** Exercises run Python on your computer, isolated from your files and the
 network, with examples you see and tests you don't.
 
 <img src="docs/screenshots/exercise.png" alt="A coding exercise with an editor, examples and hidden tests">
 
 **Remembers what you know.** Each concept is solid, fading or shaky, from the evidence of your
-lessons and exams. Move the timeline to see what you would forget without review.
+lessons and exams, and you can correct it.
 
-<img src="docs/screenshots/knowledge.png" alt="The knowledge map of a topic, with the detail of one concept and a timeline">
+<img src="docs/screenshots/knowledge.png" alt="The knowledge map of a topic, with the detail of one concept">
 
 And also:
 
 - **Exams** on what you studied, and **reviews** of your Obsidian notes.
 - **Your course PDFs**, which lessons can read and cite by page.
-- **A helper** on a cheaper model, which searches your files and makes visuals and exercises.
 - **Handwriting** from a tablet, or a photo of paper from a phone, over your own network.
 - **Dictation** in 55 languages, even mixed, with a Deepgram key of yours.
 - **Sync** between computers through a private git repository of yours.
@@ -59,6 +63,8 @@ And also:
 
 A chat can use three models: a strong one as the tutor, a cheap one as its helper, and one that
 reads handwriting and figures. Choose them in Settings, Models, or in the bar below a chat.
+
+<img src="docs/screenshots/models.png" alt="Settings, with the tutor's, the helper's and the vision model">
 
 API keys are kept in the system keyring, or read from `OPENROUTER_API_KEY`, `GEMINI_API_KEY`,
 `OPENAI_API_KEY` and `ANTHROPIC_API_KEY`.
