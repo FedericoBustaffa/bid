@@ -65,7 +65,7 @@ pub enum Event {
         sheet: Option<String>,
     },
     Assessed { concept: String, level: Level, by: Source, #[serde(default)] note: String },
-    Answered { concept: String, question: String, answer: String, verdict: Verdict, #[serde(default)] hints: u32, #[serde(default)] note: String, /** Asked in an exam. */ #[serde(default)] exam: bool },
+    Answered { concept: String, question: String, answer: String, verdict: Verdict, #[serde(default)] hints: u32, #[serde(default)] note: String, /** Asked in an exam. */ #[serde(default)] exam: bool, /** The student had to put the whole idea together. */ #[serde(default)] wrapup: bool },
     /// A question from an earlier session that isn't tied to one concept.
     Question { topic: String, question: String, result: String },
     Misconception { topic: String, misconception: Uuid, text: String, resolved: bool },
@@ -349,7 +349,7 @@ pub fn state(entries: &[Entry], now: u64) -> Vec<Topic> {
                 let note = if note.is_empty() { String::new() } else { format!(" ({note})") };
                 c.history.push(Moment { time: *time, text: format!("{who}: {level}{note}"), session });
             }
-            Event::Answered { concept, question, answer, verdict, hints, note, exam } => {
+            Event::Answered { concept, question, answer, verdict, hints, note, exam, .. } => {
                 let Some((topic, at)) = place.get(concept.as_str()) else { continue };
                 let t = topics.get_mut(topic).unwrap();
                 t.last = t.last.max(*time);
@@ -533,7 +533,7 @@ mod tests {
         at(day, Event::Assessed { concept: "a".into(), level, by: Source::Import, note: String::new() })
     }
     fn answered(day: u64, verdict: Verdict, hints: u32) -> Entry {
-        at(day, Event::Answered { concept: "a".into(), question: "q".into(), answer: "x".into(), verdict, hints, note: String::new(), exam: false })
+        at(day, Event::Answered { concept: "a".into(), question: "q".into(), answer: "x".into(), verdict, hints, note: String::new(), exam: false, wrapup: false })
     }
     fn a_on(day: u64, events: Vec<Entry>) -> Concept {
         let mut all = setup();

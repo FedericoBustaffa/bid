@@ -281,7 +281,7 @@ impl Examiner {
         let how = format!("{verdict:?}").to_lowercase();
         let help = if r.hints == 0 { String::new() } else { format!(", hints: {}", r.hints) };
         self.lesson.add(format!("{name}, level {}: {how}{help}", question.level), vec![Event::Answered {
-            concept: question.concept.clone(), question: question.question, answer: r.answer, verdict, hints: r.hints, note, exam: true,
+            concept: question.concept.clone(), question: question.question, answer: r.answer, verdict, hints: r.hints, note, exam: true, wrapup: false,
         }]);
         if verdict == Verdict::Correct && question.level >= 3 {
             self.lesson.passed(&question.concept);

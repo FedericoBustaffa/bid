@@ -89,6 +89,8 @@ struct Answer {
     hints: u32,
     #[serde(default)]
     note: String,
+    #[serde(default)]
+    wrapup: bool,
 }
 
 #[derive(Deserialize)]
@@ -159,11 +161,12 @@ pub fn tools() -> Vec<Value> {
                 "verdict": one_of(&["correct", "partial", "wrong"], "Judged on the reasoning"),
                 "hints": { "type": "integer", "description": "Hints given before the answer" },
                 "note": text("What the answer showed, if worth keeping"),
-            }), &["concept", "question", "answer", "verdict", "hints"]),
+                "wrapup": { "type": "boolean", "description": "true if the student had to put the whole idea together, in their own words or as a chain of implications, and gave the reasoning" },
+            }), &["concept", "question", "answer", "verdict", "hints", "wrapup"]),
         tool("set_level", "Set where the student stands on a concept.",
             json!({
                 "concept": concept,
-                "level": one_of(&["known", "learning", "overview", "shaky"], "known needs two correct answers recorded first"),
+                "level": one_of(&["known", "learning", "overview", "shaky"], "known needs two correct answers recorded first, one of them a wrap-up"),
                 "note": text("What it is based on"),
             }), &["concept", "level", "note"]),
         tool("record_misconception", "Record a confirmed misconception, or mark an open one as resolved.",
@@ -182,6 +185,16 @@ pub fn current<'a>(topic: &'a Topic, named: Option<&str>) -> Option<&'a Concept>
     let open = |c: &&Concept| !c.root && !c.goal && !matches!(c.status, Status::Solid | Status::Overview);
     let named = named.and_then(|id| topic.concepts.iter().find(|c| c.id == id));
     named.or_else(|| topic.concepts.iter().find(open)).or_else(|| topic.concepts.iter().find(|c| c.goal))
+}
+
+/// Not covered yet, or found not to hold.
+fn weak(c: &Concept) -> bool {
+    matches!(c.status, Status::New | Status::Learning | Status::Shaky)
+}
+
+/// Every concept was covered, even if it has faded since, but not yet the whole of them.
+fn review_due(topic: &Topic) -> bool {
+    topic.concepts.iter().all(|c| c.goal == weak(c))
 }
 
 impl Lesson {
@@ -227,7 +240,11 @@ impl Lesson {
         let mut out = format!("The topic of this lesson: {}\nGoal: {}\n\nConcepts:\n", topic.name, topic.goal);
         let name = |id: &String| topics.iter().flat_map(|t| &t.concepts).find(|c| c.id == *id).map(|c| c.name.as_str());
         for c in &topic.concepts {
-            let _ = write!(out, "- {}: {}", c.name, if c.goal { "the goal".into() } else { format!("{:?}", c.status).to_lowercase() });
+            let _ = write!(out, "- {}: {}", c.name, match (c.goal, c.status) {
+                (true, Status::New) => "the goal".into(),
+                (true, status) => format!("the goal, {}", format!("{status:?}").to_lowercase()),
+                (false, status) => format!("{status:?}").to_lowercase(),
+            });
             let requires: Vec<&str> = c.requires.iter().filter_map(name).collect();
             if !requires.is_empty() {
                 let _ = write!(out, "; requires {}", requires.join(", "));
@@ -246,6 +263,10 @@ impl Lesson {
 
         if let Some(c) = current(topic, self.concept.as_deref()) {
             let _ = write!(out, "\nThe map shows the student that you are on: {}\n", c.name);
+        }
+
+        if review_due(topic) {
+            out.push_str("\nEvery concept is covered. The closing review is still due.\n");
         }
 
         let mut evidence: Vec<_> = topic.concepts.iter().flat_map(|c| c.history.iter().map(move |m| (m, c))).collect();
@@ -447,19 +468,32 @@ impl Lesson {
         };
         self.add(
             format!("{}: {verdict}{help}", concept.name),
-            vec![Event::Answered { concept: concept.id, question: a.question, answer: a.answer, verdict: a.verdict, hints: a.hints, note: a.note, exam: false }],
+            vec![Event::Answered { concept: concept.id, question: a.question, answer: a.answer, verdict: a.verdict, hints: a.hints, note: a.note, exam: false, wrapup: a.wrapup }],
         );
         Ok("Recorded.".into())
     }
 
     fn assess(&mut self, a: Assessment) -> Result<String, String> {
-        let (_, concept) = self.find(&self.state(), &a.concept)?;
+        let topics = self.state();
+        let (topic, concept) = self.find(&topics, &a.concept)?;
         let gone = learner::retracted(&self.entries);
         let shown = |e: &Entry| {
             !gone.contains(&e.id) && matches!(&e.event, Event::Answered { concept: c, verdict: Verdict::Correct, .. } if *c == concept.id)
         };
         if a.level == Level::Known && self.entries.iter().filter(|e| shown(e)).count() < 2 {
             return Err("known needs two correct answers recorded on this concept. Go on asking".into());
+        }
+        // Small steps answered right don't show that the pieces hold together.
+        let together = |e: &Entry| shown(e) && matches!(e.event, Event::Answered { wrapup: true, .. } | Event::Answered { exam: true, .. });
+        if a.level == Level::Known && !self.entries.iter().any(together) {
+            return Err("known needs a correct wrap-up: ask the student to put the idea together in their own words or as a chain of implications, then record it with wrapup".into());
+        }
+        // The whole can't hold while a part of it doesn't.
+        if a.level == Level::Known && concept.goal {
+            let left: Vec<&str> = topics.iter().filter(|t| t.id == topic).flat_map(|t| &t.concepts).filter(|c| !c.goal && weak(c)).map(|c| c.name.as_str()).collect();
+            if !left.is_empty() {
+                return Err(format!("the goal is known only once every concept holds. Go on with: {}", left.join("; ")));
+            }
         }
         // It is finished, so the map moves on.
         if matches!(a.level, Level::Known | Level::Overview) && self.concept.as_ref() == Some(&concept.id) {
@@ -545,7 +579,7 @@ mod tests {
         assert_eq!(now(&l), "Sorted arrays");
         l.run("start_concept", r#"{"concept":"halving"}"#);
         l.run("record_answer", &answer("q1", "correct"));
-        l.run("record_answer", &answer("q2", "correct"));
+        l.run("record_answer", &wrapup("q2"));
         l.run("set_level", r#"{"concept":"Halving","level":"known"}"#);
         assert_eq!(now(&l), "Search from scratch");
         assert!(l.run("start_concept", r#"{"concept":"Heaps"}"#).starts_with("Not done"));
@@ -559,6 +593,9 @@ mod tests {
     }
     fn answer(question: &str, verdict: &str) -> String {
         json!({ "concept": "halving", "question": question, "answer": "a", "verdict": verdict, "hints": 0 }).to_string()
+    }
+    fn wrapup(question: &str) -> String {
+        answer(question, "correct").replace('{', r#"{"wrapup":true,"#)
     }
     fn halving(lesson: &Lesson) -> Concept {
         lesson.find(&lesson.state(), "Halving").unwrap().1
@@ -575,12 +612,39 @@ mod tests {
         assert!(l.run("record_answer", &answer("why", "correct")).contains("already"));
         assert!(l.run("set_level", known).starts_with("Not done"));
         l.run("record_answer", &answer("What if there are two?", "correct"));
+        assert!(l.run("set_level", known).contains("wrap-up"));
+        l.run("record_answer", &wrapup("Explain it all"));
         assert_eq!(l.run("set_level", known), "Recorded.");
         assert_eq!(halving(&l).status, Status::Solid);
-        assert_eq!(l.records.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), ["Plan: Binary Search, 3 concepts", "Halving: correct", "Halving: correct", "Halving is now known"]);
-        assert_eq!(l.added().len(), 7);
+        assert_eq!(l.records.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), ["Plan: Binary Search, 3 concepts", "Halving: correct", "Halving: correct", "Halving: correct", "Halving is now known"]);
+        assert_eq!(l.added().len(), 8);
         let context = l.context();
         assert!(context.contains("Halving: solid; requires Sorted arrays") && context.contains("Already recorded in this lesson"), "{context}");
+    }
+
+    #[test]
+    fn a_topic_closes_with_a_review_of_the_whole() {
+        let mut l = lesson();
+        let due = |l: &Lesson| l.context().contains("closing review is still due");
+        let on = |concept: &str, question: &str, verdict: &str| wrapup(question).replace("halving", concept).replace("correct", verdict);
+        let known = |concept: &str| json!({ "concept": concept, "level": "known", "note": "n" }).to_string();
+        l.run("record_answer", &on("Search from scratch", "whole 1", "correct"));
+        l.run("record_answer", &on("Search from scratch", "whole 2", "correct"));
+        assert!(!due(&l));
+        assert!(l.run("set_level", &known("Search from scratch")).contains("Go on with: Halving"));
+
+        l.run("record_answer", &on("halving", "q1", "correct"));
+        l.run("record_answer", &on("halving", "q2", "correct"));
+        assert_eq!(l.run("set_level", &known("halving")), "Recorded.");
+        assert!(due(&l));
+        // A gap found by the review opens the lesson again.
+        l.run("record_answer", &on("halving", "whole 3", "wrong"));
+        assert!(!due(&l));
+        assert!(l.run("set_level", &known("Search from scratch")).starts_with("Not done"));
+        l.run("record_answer", &on("halving", "q3", "correct"));
+        assert!(due(&l));
+        assert_eq!(l.run("set_level", &known("Search from scratch")), "Recorded.");
+        assert!(!due(&l) && l.context().contains("Search from scratch: the goal, solid"), "{}", l.context());
     }
 
     #[test]

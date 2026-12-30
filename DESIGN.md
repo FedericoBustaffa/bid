@@ -35,8 +35,10 @@ files in the wiki (proposed), including one question per message.
 In a lesson the tutor writes to the learner memory through tools (built): open a
 topic, save a plan, record an answer, set a level, record a misconception, save a
 theory sheet. The app checks each one: a concept is known only after two correct
-answers, and a plan can't have unknown or circular dependencies. Each reply shows
-what it recorded, with an undo. Models without tool support can't be used in lessons.
+answers, one of them a wrap-up that puts the pieces together, a topic's goal only
+after a closing review and once every concept holds, and a plan can't have unknown
+or circular dependencies. Each reply shows what it recorded, with an undo. Models
+without tool support can't be used in lessons.
 
 ## 4. Learner memory
 
