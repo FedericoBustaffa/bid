@@ -62,7 +62,7 @@ pub fn context(ready: Ready, ways: &Ways) -> String {
     }.into());
     say(if ready.dictation { "Dictation: ready." } else { "Dictation: not set up. It needs a Deepgram key, in Settings, Providers." }.into());
     if !ready.tools {
-        say("Visuals: this chat's model can't make them. It needs one that can use tools.".into());
+        say("Visuals and coding exercises: this chat's model can't make them. It needs one that can use tools.".into());
     }
     say(if ready.course { "Course folder: chosen." } else { "Course folder: none. It can be chosen in Settings, Folders." }.into());
     say(if ready.notes { "Notes folder: chosen, so notes can be reviewed." } else { "Notes folder: none, so notes can't be reviewed until one is chosen in Settings, Folders." }.into());

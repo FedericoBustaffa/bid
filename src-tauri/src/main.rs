@@ -30,13 +30,14 @@ use bid_core::{
 use microphone::Recording;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     fmt::Display,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{mpsc, Mutex},
     time::{Duration, Instant},
 };
 use tauri::{ipc::Channel, AppHandle, Emitter, Manager, State};
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -795,6 +796,52 @@ struct LessonMap {
     topic: Topic,
     /// The id of the concept being taught.
     current: Option<String>,
+    /// Where each concept was started, by its id.
+    starts: HashMap<String, ConceptStart>,
+}
+
+/// A reply in a chat.
+#[derive(Clone, Serialize)]
+struct ConceptStart {
+    session: Uuid,
+    message: Uuid,
+}
+
+/// Where the concepts were started: in the chat that is open, if they were there, or else in the
+/// first lesson that has something on them.
+fn starts(app: &App, topic: &Topic, entries: &[Entry], open: Option<Uuid>) -> HashMap<String, ConceptStart> {
+    let gone = learner::retracted(entries);
+    let mut about: HashMap<&str, HashSet<Uuid>> = HashMap::new();
+    for entry in entries.iter().filter(|e| !gone.contains(&e.id)) {
+        if let Event::Answered { concept, .. } | Event::Assessed { concept, .. } = &entry.event {
+            about.entry(concept).or_default().insert(entry.id);
+        }
+    }
+    let mut lessons: Vec<(u64, Uuid)> = topic.concepts.iter().flat_map(|c| &c.history).filter_map(|m| Some((m.time, m.session?))).collect();
+    lessons.sort();
+    let mut chats: Vec<(Uuid, Vec<Message>)> = Vec::new();
+    for session in open.into_iter().chain(lessons.into_iter().map(|(_, session)| session)) {
+        if chats.iter().any(|(known, _)| *known == session) {
+            continue;
+        }
+        // One that was deleted has no messages. Exams test, they don't teach.
+        let messages = app.store.load(session).unwrap_or_default();
+        let exam = messages.last().is_some_and(|m| m.exam.is_some());
+        chats.push((session, if exam { Vec::new() } else { messages }));
+    }
+    let find = |id: &str| chats.iter().find_map(|(session, messages)| {
+        let message = session::started(messages, id, |entry| about.get(id).is_some_and(|all| all.contains(entry)))?;
+        Some(ConceptStart { session: *session, message })
+    });
+    topic.concepts.iter().filter_map(|c| Some((c.id.clone(), find(&c.id)?))).collect()
+}
+
+/// Where a topic's concepts were started, for Knowledge.
+#[tauri::command]
+async fn concept_starts(app: State<'_, App>, topic: String) -> Result<HashMap<String, ConceptStart>, String> {
+    let entries = app.events.load().map_err(text)?;
+    let topics = learner::state(&entries, learner::now());
+    Ok(topics.iter().find(|t| t.id == topic).map(|t| starts(&app, t, &entries, None)).unwrap_or_default())
 }
 
 /// The map of a lesson's topic, once it has one.
@@ -802,11 +849,13 @@ struct LessonMap {
 async fn lesson_map(app: State<'_, App>, session: Uuid) -> Result<Option<LessonMap>, String> {
     let messages = app.store.load(session).map_err(text)?;
     let Some(last) = messages.last() else { return Ok(None) };
-    let topics = learner::state(&app.events.load().map_err(text)?, learner::now());
+    let entries = app.events.load().map_err(text)?;
+    let topics = learner::state(&entries, learner::now());
     let Some(mut topic) = topics.into_iter().find(|t| Some(&t.id) == last.lesson.as_ref()) else { return Ok(None) };
     let current = lesson::current(&topic, named(&messages).as_deref()).map(|c| c.id.clone());
+    let starts = starts(&app, &topic, &entries, Some(session));
     present(&mut topic);
-    Ok(Some(LessonMap { topic, current }))
+    Ok(Some(LessonMap { topic, current, starts }))
 }
 
 /// The concept the tutor's last reply was on.
@@ -838,28 +887,88 @@ struct FolderState {
     error: Option<String>,
 }
 
-/// None when no folder is chosen.
+/// None when no folder is chosen. One that isn't there is left out, unless there is no other.
 fn material(app: &App) -> Result<Option<Material>, String> {
-    let Some(folder) = Place::Course.folder(&app.local).map_err(text)? else { return Ok(None) };
-    Material::open(&folder, app.cache.clone()).map(Some).map_err(|e| format!("{}: {e}", folder.display()))
+    let all = Place::Course.folders(&app.local).map_err(text)?;
+    let Some(first) = all.first() else { return Ok(None) };
+    Material::open_all(&all, app.cache.clone()).map(Some).map_err(|e| format!("{}: {e}", first.display()))
 }
 
 fn vault(app: &App) -> Result<Option<Vault>, String> {
-    let Some(folder) = Place::Vault.folder(&app.local).map_err(text)? else { return Ok(None) };
-    Vault::open(&folder).map(Some).map_err(|e| format!("{}: {e}", folder.display()))
+    let all = Place::Vault.folders(&app.local).map_err(text)?;
+    let Some(first) = all.first() else { return Ok(None) };
+    Vault::open_all(&all).map(Some).map_err(|e| format!("{}: {e}", first.display()))
 }
 
+/// The folders chosen for something, and how many files there are in each.
 #[tauri::command]
-async fn folder_state(app: State<'_, App>, place: Place) -> Result<FolderState, String> {
-    let folder = place.folder(&app.local).map_err(text)?.unwrap_or_default().display().to_string();
-    let count = match place {
-        Place::Course => material(&app).and_then(|m| m.map_or(Ok(0), |m| Ok(m.files("")?.len()))),
-        Place::Vault => vault(&app).and_then(|v| v.map_or(Ok(0), |v| Ok(v.list()?.len()))),
-    };
-    Ok(match count {
-        Ok(files) => FolderState { folder, files, error: None },
-        Err(e) => FolderState { folder, files: 0, error: Some(e) },
-    })
+async fn folders(app: State<'_, App>, place: Place) -> Result<Vec<FolderState>, String> {
+    let all = place.folders(&app.local).map_err(text)?;
+    let cache = app.cache.clone();
+    let look = move || all.iter().map(|folder| {
+        let count = match place {
+            Place::Course => Material::open(folder, cache.clone()).map_err(text).and_then(|m| Ok(m.files("")?.len())),
+            Place::Vault => Vault::open(folder).map_err(text).and_then(|v| Ok(v.list()?.len())),
+            Place::Other => library::readable(folder).map_err(text),
+        };
+        let (files, error) = count.map_or_else(|e| (0, Some(e)), |n| (n, None));
+        FolderState { folder: folder.display().to_string(), files, error }
+    }).collect();
+    tauri::async_runtime::spawn_blocking(look).await.map_err(text)
+}
+
+/// Asks for a folder with the system's own window, and adds it, or puts it in the place of another.
+/// None if the person closed the window.
+#[tauri::command]
+async fn choose_folder(handle: AppHandle, app: State<'_, App>, place: Place, instead: Option<PathBuf>) -> Result<Option<Vec<FolderState>>, String> {
+    let known = place.folders(&app.local).map_err(text)?;
+    let near = instead.as_deref().or_else(|| known.last().and_then(|f| f.parent())).filter(|f| f.is_dir()).map(PathBuf::from);
+    let mut window = handle.dialog().file().set_title("Choose a folder");
+    if let Some(start) = near.or_else(|| handle.path().home_dir().ok()) {
+        window = window.set_directory(start);
+    }
+    let (tell, told) = tokio::sync::oneshot::channel();
+    window.pick_folder(move |picked| {
+        let _ = tell.send(picked);
+    });
+    let Some(picked) = told.await.map_err(text)? else { return Ok(None) };
+    let picked = picked.into_path().map_err(text)?;
+    if place == Place::Other && holds_everything(&picked, handle.path().home_dir().ok().as_deref()) {
+        return Err("This would give the helper everything you have. Choose the folders with your study material.".into());
+    }
+    // Read again, since it may have changed while the window was open.
+    let mut all = place.folders(&app.local).map_err(text)?;
+    put_folder(&mut all, picked, instead.as_deref())?;
+    place.save(&app.local, &all).map_err(text)?;
+    folders(app, place).await.map(Some)
+}
+
+/// The home folder, or one around it.
+fn holds_everything(folder: &Path, home: Option<&Path>) -> bool {
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.into());
+    let folder = real(folder);
+    folder.parent().is_none() || home.is_some_and(|home| real(home).starts_with(&folder))
+}
+
+fn put_folder(all: &mut Vec<PathBuf>, folder: PathBuf, instead: Option<&Path>) -> Result<(), String> {
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.into());
+    if all.iter().any(|f| Some(f.as_path()) != instead && real(f) == real(&folder)) {
+        return Err(format!("{} is already in the list.", folder.display()));
+    }
+    match all.iter_mut().find(|f| Some(f.as_path()) == instead) {
+        Some(old) => *old = folder,
+        None => all.push(folder),
+    }
+    Ok(())
+}
+
+/// Only takes it off the list: the folder itself isn't touched.
+#[tauri::command]
+async fn remove_folder(app: State<'_, App>, place: Place, folder: PathBuf) -> Result<Vec<FolderState>, String> {
+    let mut all = place.folders(&app.local).map_err(text)?;
+    all.retain(|f| *f != folder);
+    place.save(&app.local, &all).map_err(text)?;
+    folders(app, place).await
 }
 
 /// The course files or notes that match, best first, or None when no folder is chosen.
@@ -868,59 +977,16 @@ async fn find_files(app: State<'_, App>, place: Place, query: String) -> Result<
     let all = match place {
         Place::Course => material(&app)?.map(|m| m.files("")).transpose()?,
         Place::Vault => vault(&app)?.map(|v| v.list()).transpose()?,
+        Place::Other => None,
     };
     Ok(all.map(|paths| finder::find(&query, paths, 200)))
-}
-
-#[tauri::command]
-async fn set_folder(handle: AppHandle, app: State<'_, App>, place: Place, folder: String) -> Result<FolderState, String> {
-    let folder = expand(&handle, &folder)?;
-    if !folder.as_os_str().is_empty() && !folder.is_dir() {
-        return Err(format!("{} is not a folder", folder.display()));
-    }
-    place.choose(&app.local, folder).map_err(text)?;
-    folder_state(app, place).await
-}
-
-/// The other folders the helper may read, and how many files it finds in each.
-#[tauri::command]
-async fn extra_folders(app: State<'_, App>) -> Result<Vec<FolderState>, String> {
-    let all = config::folders(&app.local).map_err(text)?;
-    let look = move || all.iter().map(|folder| {
-        let (files, error) = library::readable(folder).map_or_else(|e| (0, Some(e.to_string())), |n| (n, None));
-        FolderState { folder: folder.display().to_string(), files, error }
-    }).collect();
-    tauri::async_runtime::spawn_blocking(look).await.map_err(text)
-}
-
-#[tauri::command]
-async fn add_folder(handle: AppHandle, app: State<'_, App>, folder: String) -> Result<Vec<FolderState>, String> {
-    let folder = expand(&handle, &folder)?;
-    let folder = folder.canonicalize().ok().filter(|f| f.is_dir()).ok_or_else(|| format!("{} is not a folder", folder.display()))?;
-    if folder.parent().is_none() || handle.path().home_dir().is_ok_and(|home| home.starts_with(&folder)) {
-        return Err("This would give the helper everything you have. Choose the folders with your study material.".into());
-    }
-    let mut all = config::folders(&app.local).map_err(text)?;
-    if !all.contains(&folder) {
-        all.push(folder);
-        config::save_folders(&app.local, &all).map_err(text)?;
-    }
-    extra_folders(app).await
-}
-
-#[tauri::command]
-async fn remove_folder(app: State<'_, App>, folder: PathBuf) -> Result<Vec<FolderState>, String> {
-    let mut all = config::folders(&app.local).map_err(text)?;
-    all.retain(|f| *f != folder);
-    config::save_folders(&app.local, &all).map_err(text)?;
-    extra_folders(app).await
 }
 
 /// All that the helper may read on this device.
 fn library(app: &App) -> Library {
     // What is wrong with a folder is shown in Settings, and mustn't stop a reply.
-    let place = |p: Place| p.folder(&app.local).unwrap_or(None);
-    Library::open(place(Place::Course), place(Place::Vault), config::folders(&app.local).unwrap_or_default(), &app.cache)
+    let place = |p: Place| p.folders(&app.local).unwrap_or_default();
+    Library::open(place(Place::Course), place(Place::Vault), place(Place::Other), &app.cache)
 }
 
 /// A page as a picture, to check what the tutor cites.
@@ -1259,12 +1325,16 @@ async fn reply(
         rules = format!("{rules}\n\n{}", config::TEACH);
     } else if note.is_some() {
         rules = format!("{rules}\n\n{}", config::REVIEW);
+    } else {
+        rules = format!("{rules}\n\n{}", config::CHAT);
     }
+    // Free chats can have exercises too. Exams set their own, and reviews stay on the note.
+    let codes = examiner.is_none() && (lesson.is_some() || (note.is_none() && can_use_tools));
     now_known.push(format!("Today is {}.\n\n{known}", learner::day(now)));
     // Who looks at pictures: the model chosen for it, or the tutor's own if it can.
     let eye = roles.vision.clone().or_else(|| vision.then(|| choice.clone()));
     let voice = voice_key().await;
-    let chosen = |place: Place| place.folder(&app.local).ok().flatten().is_some();
+    let chosen = |place: Place| place.folders(&app.local).is_ok_and(|f| !f.is_empty());
     let ready = Ready { sight: eye.is_some(), dictation: voice.saved || voice.variable.is_some(), tools: can_use_tools, course: chosen(Place::Course), notes: chosen(Place::Vault) };
     now_known.push(abilities::context(ready, &ways));
     let mut tools = Vec::new();
@@ -1278,10 +1348,14 @@ async fn reply(
     }
     if let Some(lesson) = &lesson {
         tools.extend(lesson::tools());
+        now_known.push(lesson.context());
+    }
+    if codes {
         // Exercises are the helper's job.
         tools.extend(Workshop::tools().into_iter().filter(|t| t["function"]["name"] != "set_exercise"));
-        now_known.push(lesson.context());
-        now_known.push(workshop.context());
+        if lesson.is_some() || workshop.exercise.is_some() {
+            now_known.push(workshop.context());
+        }
     }
     if let Some(examiner) = &examiner {
         tools.extend(Examiner::tools());
@@ -1306,7 +1380,7 @@ async fn reply(
         if !library.is_empty() {
             kinds.push(Kind::Research);
         }
-        if lesson.is_some() {
+        if codes {
             kinds.push(Kind::Exercise);
         }
         tools.extend(helper::tools(&kinds));
@@ -1333,7 +1407,7 @@ async fn reply(
             };
             let by = roles.helper.clone().filter(|_| !order.yourself).unwrap_or_else(|| choice.clone());
             let desk = Desk { app, by, secret, cancel, updates };
-            let (job, result) = desk.work(order, eye.as_ref(), &library, &mut easel, lesson.is_some().then_some(&mut workshop));
+            let (job, result) = desk.work(order, eye.as_ref(), &library, &mut easel, codes.then_some(&mut workshop));
             jobs.push(job);
             return result;
         }
@@ -1350,7 +1424,7 @@ async fn reply(
         match (&mut examiner, &mut lesson) {
             (Some(examiner), _) => examiner.run(name, arguments),
             (None, Some(lesson)) => workshop.run(name, arguments).unwrap_or_else(|| lesson.run(name, arguments)),
-            (None, None) => format!("There is no tool called {name}").into(),
+            (None, None) => codes.then(|| workshop.run(name, arguments)).flatten().unwrap_or_else(|| format!("There is no tool called {name}").into()),
         }
     };
     let tools = has_tools.then_some(Tools { list: &list, run: &mut run });
@@ -1540,6 +1614,7 @@ fn made(said: Result<String, String>, there: bool, otherwise: &str) -> Result<St
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .register_uri_scheme_protocol(visual::SCHEME, |_, _| {
             let page = tauri::http::Response::builder().header("content-type", "text/html; charset=utf-8").header("content-security-policy", visual::FRAME_POLICY);
             page.body(visual::FRAME.as_bytes()).expect("a valid answer")
@@ -1588,7 +1663,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             start, sync_now, check_update, install_update, set_repository, current_choice, sessions, open_session, rename_session, search_sessions, export_session, delete_session, fonts, models, set_choice, set_key, voice_key, set_voice_key, start_recording, finish_recording, cancel_recording, sign_in, cancel_sign_in, sign_out, set_antigravity, set_claude_code, open_link, stop, send, run_code, visual_tried, save_visual, networks, pair, seek_devices, unpair, read_handwriting, preview,
-            knowledge, sheet, correct, undo, import_learning, lesson_map, folder_state, set_folder, find_files, extra_folders, add_folder, remove_folder, page_picture
+            knowledge, sheet, correct, undo, import_learning, lesson_map, concept_starts, folders, choose_folder, remove_folder, find_files, page_picture
         ])
         .run(tauri::generate_context!())
         .expect("the window could not be opened");
@@ -1597,6 +1672,21 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folders_are_added_changed_and_never_twice() {
+        let mut all = Vec::new();
+        put_folder(&mut all, "/a".into(), None).unwrap();
+        put_folder(&mut all, "/b".into(), None).unwrap();
+        assert!(put_folder(&mut all, "/a".into(), None).is_err());
+        assert!(put_folder(&mut all, "/b".into(), Some(Path::new("/a"))).is_err());
+        put_folder(&mut all, "/a".into(), Some(Path::new("/a"))).unwrap();
+        put_folder(&mut all, "/c".into(), Some(Path::new("/a"))).unwrap();
+        assert_eq!(all, [PathBuf::from("/c"), PathBuf::from("/b")]);
+        let home = Some(Path::new("/home/me"));
+        assert!(holds_everything(Path::new("/"), home) && holds_everything(Path::new("/home"), home) && holds_everything(Path::new("/home/me"), home));
+        assert!(!holds_everything(Path::new("/home/me/papers"), home));
+    }
 
     #[test]
     fn an_exam_does_not_say_what_the_helper_did() {

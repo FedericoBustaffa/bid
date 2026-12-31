@@ -64,7 +64,7 @@ fn notes() -> (tempfile::TempDir, Library) {
     fs::create_dir(&vault).unwrap();
     fs::write(vault.join("Gamma.md"), "The unary part gives the length.").unwrap();
     fs::write(vault.join("tree.png"), [1, 2, 3]).unwrap();
-    let library = Library::open(None, Some(vault), Vec::new(), &dir.path().join("cache"));
+    let library = Library::open(Vec::new(), vec![vault], Vec::new(), &dir.path().join("cache"));
     (dir, library)
 }
 

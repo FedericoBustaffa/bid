@@ -102,15 +102,15 @@ fn hidden(path: &str) -> bool {
 
 impl Library {
     /// Folders that are missing are left out: Settings shows what is wrong with them.
-    pub fn open(course: Option<PathBuf>, vault: Option<PathBuf>, others: Vec<PathBuf>, cache: &Path) -> Self {
+    pub fn open(course: Vec<PathBuf>, vault: Vec<PathBuf>, others: Vec<PathBuf>, cache: &Path) -> Self {
         let mut library = Self::default();
-        let all = course.into_iter().map(|f| ("course", f)).chain(vault.into_iter().map(|f| ("notes", f))).chain(others.into_iter().map(|f| ("", f)));
-        for (name, path) in all {
-            let own = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "files".into());
+        let all = [("course", course), ("notes", vault)].into_iter().chain(others.into_iter().map(|f| ("", vec![f])));
+        for (name, paths) in all.filter(|(_, paths)| !paths.is_empty()) {
+            let own = paths[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "files".into());
             let wanted = if name.is_empty() { own } else { name.to_string() };
             let taken = |n: &str| library.shelves.iter().any(|s| s.name == n);
             let free = std::iter::once(wanted.clone()).chain((2..).map(|i| format!("{wanted}-{i}"))).find(|n| !taken(n)).expect("endless");
-            let opened: io::Result<Shelf> = (|| Ok(Shelf { name: free, folder: Folder::open(&path)?, pdfs: Material::open(&path, cache.to_path_buf())? }))();
+            let opened: io::Result<Shelf> = (|| Ok(Shelf { name: free, folder: Folder::open_all(&paths)?, pdfs: Material::open_all(&paths, cache.to_path_buf())? }))();
             if let Ok(shelf) = opened {
                 if name == "course" {
                     library.course = Some(shelf.name.clone());
@@ -350,7 +350,7 @@ pub(crate) mod tests {
         fs::write(at("code/node_modules/x.js"), "unary").unwrap();
         fs::write(at("private.txt"), "unary private").unwrap();
         let others = vec![at("code"), at("x/code"), at("gone")];
-        let library = Library::open(Some(at("course")), Some(at("vault")), others, &at("cache"));
+        let library = Library::open(vec![at("course")], vec![at("vault")], others, &at("cache"));
         (dir, library)
     }
 

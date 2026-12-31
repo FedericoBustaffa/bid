@@ -15,8 +15,8 @@
       </div>
     </div>
     <nav>
-      <button id="new-lesson" data-keys="new-lesson">New lesson</button>
-      <button id="new-exam" data-keys="new-exam">New exam</button>
+      <button id="new-lesson" data-keys="new-lesson">Learn</button>
+      <button id="new-exam" data-keys="new-exam">Practice</button>
       <button id="new-review" data-keys="new-review">Review a note</button>
       <button id="new" data-keys="new-chat">New chat</button>
       <button id="knowledge-open" data-keys="knowledge">Knowledge</button>
@@ -42,7 +42,7 @@
       <header>
         <button class="nav-toggle" title="Show or hide the sidebar" data-keys="sidebar" aria-label="Sidebar">☰</button>
         <span id="progress"></span>
-        <button id="lesson-map-open" title="Show the map of this lesson" data-keys="map" aria-expanded="false" hidden>Map</button>
+        <button id="lesson-map-open" title="Show or hide the map of this lesson" data-keys="map" aria-expanded="false" hidden>Map</button>
       </header>
       <div id="stage">
       <div id="scroll"><div id="messages" aria-live="polite"></div></div>
@@ -58,10 +58,12 @@
         <p id="visual-note" class="hint"></p>
       </aside>
       <section id="lesson-map" aria-label="Map of this lesson" hidden>
-        <header><strong id="lesson-map-title"></strong><span id="lesson-map-note"></span><button id="lesson-map-close">Close</button></header>
+        <header><strong id="lesson-map-title"></strong><span id="lesson-map-note"></span></header>
         <div id="lesson-map-box"></div>
+        <footer id="lesson-map-foot"></footer>
       </section>
       </div>
+      <div id="dock">
       <div id="working" role="status" hidden><span id="working-who"></span><span id="working-step"></span><output id="working-time" aria-live="off"></output></div>
       <p id="error" role="alert" hidden></p>
       <div id="papers" aria-label="Handwritten pages"></div>
@@ -78,7 +80,7 @@
           <output id="voice-time" aria-label="Length"></output>
           <button type="button" id="voice-done" title="Turn it into text (Enter)">Done</button>
         </div>
-        <button id="send">Send</button>
+        <button id="send"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="arrow" d="M12 19V5M5.5 11.5 12 5l6.5 6.5" /><rect class="square" x="6" y="6" width="12" height="12" rx="2.5" /></svg></button>
       </form>
       <footer id="usage" aria-label="Model and usage of this chat">
         <button id="model" title="Choose a model" data-keys="tutor"></button>
@@ -92,6 +94,7 @@
         <span title="Cost of this chat">Cost <output id="cost"></output></span>
         </span>
       </footer>
+      </div>
     </main>
 
     <main id="knowledge" hidden>
@@ -259,34 +262,27 @@
           </section>
           <section id="settings-folders" role="tabpanel" aria-labelledby="tab-folders">
             <h2>Folders</h2>
-            <form id="course-form">
-              <label for="course">Course folder</label>
+            <div class="folders">
+              <strong>Course folders</strong>
               <p class="hint">Slides, books and papers. The tutor and its helper search them and follow their notation. They are only read, and what is opened goes to the providers of the chat's models.</p>
-              <div class="field">
-                <input id="course" placeholder="~/courses" autocomplete="off" spellcheck="false" />
-                <button class="primary">Save</button>
-              </div>
-              <p id="course-state" class="hint"></p>
-            </form>
-            <form id="vault-form">
-              <label for="vault">Notes folder</label>
-              <p class="hint">Your Obsidian vault. The helper can search your notes, and you can ask for a review of one. They are never changed.</p>
-              <div class="field">
-                <input id="vault" placeholder="~/vault" autocomplete="off" spellcheck="false" />
-                <button class="primary">Save</button>
-              </div>
-              <p id="vault-state" class="hint"></p>
-            </form>
-            <form id="extra-form">
-              <label for="extra">Other folders</label>
+              <ul id="course-list" aria-label="Course folders"></ul>
+              <button type="button" id="course-add">Add a folder…</button>
+              <p id="course-state" class="hint" role="status"></p>
+            </div>
+            <div class="folders">
+              <strong>Notes folders</strong>
+              <p class="hint">Your Obsidian vaults. The helper can search your notes, and you can ask for a review of one. They are never changed.</p>
+              <ul id="vault-list" aria-label="Notes folders"></ul>
+              <button type="button" id="vault-add">Add a folder…</button>
+              <p id="vault-state" class="hint" role="status"></p>
+            </div>
+            <div class="folders">
+              <strong>Other folders</strong>
               <p class="hint">More places where the helper may search PDFs, text, code and images, in every chat. It reads nothing outside these folders, and no hidden files. What it reads goes to its provider, and its reports are saved and synced with the chat.</p>
-              <ul id="extra-list"></ul>
-              <div class="field">
-                <input id="extra" placeholder="~/papers" autocomplete="off" spellcheck="false" />
-                <button class="primary">Add</button>
-              </div>
-              <p id="extra-state" class="hint" role="status"></p>
-            </form>
+              <ul id="other-list" aria-label="Other folders"></ul>
+              <button type="button" id="other-add">Add a folder…</button>
+              <p id="other-state" class="hint" role="status"></p>
+            </div>
           </section>
           <section id="settings-sync" role="tabpanel" aria-labelledby="tab-sync">
             <h2>Sync</h2>

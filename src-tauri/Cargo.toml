@@ -18,6 +18,7 @@ tokio = { version = "1", features = ["macros", "sync"] }
 tokio-util = "0.7"
 uuid = { version = "1", features = ["serde", "v7"] }
 cpal = "0.18.2"
+tauri-plugin-dialog = { version = "2.9.0", default-features = false, features = ["xdg-portal"] }
 
 # Updates itself from the releases on GitHub.
 [target.'cfg(windows)'.dependencies]

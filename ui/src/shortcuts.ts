@@ -6,8 +6,8 @@ interface Action { name: string; keys: string; /** Goes on while the keys are he
 
 const groups = {
   Start: {
-    "new-lesson": { name: "New lesson", keys: "Mod l" },
-    "new-exam": { name: "New exam", keys: "Mod e" },
+    "new-lesson": { name: "Learn", keys: "Mod l" },
+    "new-exam": { name: "Practice", keys: "Mod e" },
     "new-review": { name: "Review a note", keys: "Mod r" },
     "new-chat": { name: "New chat", keys: "Mod n" },
   },

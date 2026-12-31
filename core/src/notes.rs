@@ -1,7 +1,7 @@
 //! The student's notes: Markdown files in their vault. Nothing here can change them.
 
 use crate::folder::Folder;
-use std::{fs, io, path::Path};
+use std::{fs, io, path::{Path, PathBuf}};
 
 /// Longer notes are refused rather than cut without saying.
 const LONGEST: u64 = 200_000;
@@ -12,7 +12,12 @@ pub struct Vault {
 
 impl Vault {
     pub fn open(root: &Path) -> io::Result<Self> {
-        Ok(Self { folder: Folder::open(root)? })
+        Self::open_all(&[root.to_path_buf()])
+    }
+
+    /// Several folders as one, without those that aren't there.
+    pub fn open_all(folders: &[PathBuf]) -> io::Result<Self> {
+        Ok(Self { folder: Folder::open_all(folders)? })
     }
 
     /// Every note, the last edited first. Only names and dates are looked at.

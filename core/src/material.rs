@@ -1,4 +1,4 @@
-//! The student's course files: PDFs in one folder, which are only read.
+//! The student's course files: PDFs in their folders, which are only read.
 
 use crate::folder::Folder;
 use base64::{prelude::BASE64_STANDARD, Engine};
@@ -49,7 +49,7 @@ pub struct Material {
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct PageRef {
-    /// Relative to the course folder, with `/`.
+    /// Relative to the course folder, with `/`. See [`Folder`] for when there are several.
     pub file: String,
     /// Counted from 1.
     pub page: usize,
@@ -73,7 +73,12 @@ impl Page {
 impl Material {
     /// Fails when the folder isn't there.
     pub fn open(root: &Path, cache: PathBuf) -> io::Result<Self> {
-        Ok(Self { folder: Folder::open(root)?, cache })
+        Self::open_all(&[root.to_path_buf()], cache)
+    }
+
+    /// Several folders as one, without those that aren't there.
+    pub fn open_all(folders: &[PathBuf], cache: PathBuf) -> io::Result<Self> {
+        Ok(Self { folder: Folder::open_all(folders)?, cache })
     }
 
     /// Every PDF under a folder, by path.

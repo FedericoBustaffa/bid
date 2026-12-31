@@ -18,6 +18,9 @@ pub const REVIEW: &str = include_str!("review.md");
 /// How to run an exam, added to the tutor's rules.
 pub const PRACTICE: &str = include_str!("practice.md");
 
+/// How to behave in a chat that is none of these, added to the tutor's rules.
+pub const CHAT: &str = include_str!("chat.md");
+
 /// A model and how hard it thinks.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -93,16 +96,7 @@ pub fn device_id(local: &Path) -> io::Result<String> {
     Ok(device.id.to_string())
 }
 
-/// The other folders the helper may read on this device. Never synced.
-pub fn folders(local: &Path) -> io::Result<Vec<PathBuf>> {
-    Ok(read_json(&local.join("folders.json"))?.unwrap_or_default())
-}
-
-pub fn save_folders(local: &Path, folders: &[PathBuf]) -> io::Result<()> {
-    write_json(&local.join("folders.json"), &folders)
-}
-
-/// A folder of the student's. Where it is depends on the device, so it is never synced.
+/// Folders of the student's. Where they are depends on the device, so they are never synced.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Place {
@@ -110,11 +104,16 @@ pub enum Place {
     Course,
     /// The notes, in Markdown.
     Vault,
+    /// More that the helper may read.
+    Other,
 }
 
-#[derive(Serialize, Deserialize)]
-struct Chosen {
-    folder: PathBuf,
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Chosen {
+    Folders(Vec<PathBuf>),
+    /// Before there could be several. An empty path means none.
+    One { folder: PathBuf },
 }
 
 impl Place {
@@ -122,19 +121,24 @@ impl Place {
         local.join(match self {
             Place::Course => "course.json",
             Place::Vault => "vault.json",
+            Place::Other => "folders.json",
         })
     }
 
-    /// The folder chosen in the app. For the course files, else `COURSE_DIR`.
-    pub fn folder(self, local: &Path) -> io::Result<Option<PathBuf>> {
-        let chosen = read_json::<Chosen>(&self.file(local))?.map(|c| c.folder);
-        let standard = || std::env::var_os("COURSE_DIR").filter(|_| self == Place::Course).map(PathBuf::from);
-        Ok(chosen.or_else(standard).filter(|f| !f.as_os_str().is_empty()))
+    /// The folders chosen in the app. For the course files, else `COURSE_DIR`.
+    pub fn folders(self, local: &Path) -> io::Result<Vec<PathBuf>> {
+        let mut all = match read_json(&self.file(local))? {
+            Some(Chosen::Folders(all)) => all,
+            Some(Chosen::One { folder }) => vec![folder],
+            None => std::env::var_os("COURSE_DIR").filter(|_| self == Place::Course).map(PathBuf::from).into_iter().collect(),
+        };
+        all.retain(|f| !f.as_os_str().is_empty());
+        Ok(all)
     }
 
-    /// An empty path means no folder, even with `COURSE_DIR` set.
-    pub fn choose(self, local: &Path, folder: PathBuf) -> io::Result<()> {
-        write_json(&self.file(local), &Chosen { folder })
+    /// An empty list means no folder, even with `COURSE_DIR` set.
+    pub fn save(self, local: &Path, folders: &[PathBuf]) -> io::Result<()> {
+        write_json(&self.file(local), &folders)
     }
 }
 
@@ -158,4 +162,25 @@ pub(crate) fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let temp = path.with_extension("tmp");
     fs::write(&temp, bytes)?;
     fs::rename(temp, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folders_are_kept_and_the_old_single_ones_understood() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = dir.path();
+        assert!(Place::Vault.folders(local).unwrap().is_empty());
+        fs::write(local.join("vault.json"), r#"{ "folder": "/home/me/vault" }"#).unwrap();
+        assert_eq!(Place::Vault.folders(local).unwrap(), [PathBuf::from("/home/me/vault")]);
+        fs::write(local.join("course.json"), r#"{ "folder": "" }"#).unwrap();
+        assert!(Place::Course.folders(local).unwrap().is_empty());
+        fs::write(local.join("folders.json"), r#"["/a", "/b"]"#).unwrap();
+        assert_eq!(Place::Other.folders(local).unwrap().len(), 2);
+        let two = [PathBuf::from("/a"), PathBuf::from("/b")];
+        Place::Vault.save(local, &two).unwrap();
+        assert_eq!(Place::Vault.folders(local).unwrap(), two);
+    }
 }

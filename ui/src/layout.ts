@@ -1,15 +1,17 @@
-/** Places a dependency graph in rows, each concept below everything it requires. */
+/** Places a dependency graph in rows, each concept below everything it requires. Sizes are in rem,
+ so that the graph follows the interface's text. */
 
-export interface Input { id: string; requires: string[] }
+export interface Input { id: string; requires: string[]; width: number }
 export interface Placed { width: number; height: number; at: Map<string, { x: number; y: number }>; edges: { from: string; to: string; path: string }[] }
 
-const NODE = { width: 172, height: 78 };
-const GAP = { x: 22, y: 46 };
-const MARGIN = 24;
+const GAP = { x: 1.6, y: 3.2 };
+const MARGIN = 1.75;
+/** Half as wide as the head of an arrow, and as long. */
+const HEAD = 0.42;
 
 interface Slot { id: string; width: number; x: number; up: Slot[]; down: Slot[] }
 
-export function layout(nodes: Input[]): Placed {
+export function layout(nodes: Input[], height: number): Placed {
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const row = new Map<string, number>();
   const visiting = new Set<string>();
@@ -33,13 +35,13 @@ export function layout(nodes: Input[]): Placed {
     rows[at].push(made);
     return made;
   };
-  for (const n of nodes) slots.set(n.id, slot(n.id, NODE.width, row.get(n.id)!));
+  for (const n of nodes) slots.set(n.id, slot(n.id, n.width, row.get(n.id)!));
   const chains: { from: string; to: string; chain: Slot[] }[] = [];
   for (const n of nodes) {
     for (const from of n.requires) {
       if (!byId.has(from) || row.get(from)! >= row.get(n.id)!) continue;
       const chain = [slots.get(from)!];
-      for (let r = row.get(from)! + 1; r < row.get(n.id)!; r++) chain.push(slot("", 12, r));
+      for (let r = row.get(from)! + 1; r < row.get(n.id)!; r++) chain.push(slot("", 0.8, r));
       chain.push(slots.get(n.id)!);
       for (let i = 1; i < chain.length; i++) {
         chain[i].up.push(chain[i - 1]);
@@ -73,27 +75,29 @@ export function layout(nodes: Input[]): Placed {
 
   const all = rows.flat();
   const left = Math.min(...all.map((s) => s.x - s.width / 2)) - MARGIN;
-  all.forEach((s) => (s.x = Math.round(s.x - left)));
-  const top = (r: number) => MARGIN + r * (NODE.height + GAP.y);
-  const at = new Map([...slots].map(([id, s]) => [id, { x: s.x - NODE.width / 2, y: top(row.get(id)!) }]));
+  all.forEach((s) => (s.x = Math.round((s.x - left) * 100) / 100));
+  const top = (r: number) => MARGIN + r * (height + GAP.y);
+  const at = new Map([...slots].map(([id, s]) => [id, { x: s.x - s.width / 2, y: top(row.get(id)!) }]));
   const edges = chains.map(({ from, to, chain }) => {
     let path = "";
     chain.forEach((s, i) => {
       const y = top(row.get(from)! + i);
       if (i === 0) {
-        path = `M${s.x} ${y + NODE.height}`;
+        path = `M${s.x} ${y + height}`;
         return;
       }
       const start = y - GAP.y;
       const before = chain[i - 1].x;
-      path += `C${before} ${start + GAP.y / 2} ${s.x} ${start + GAP.y / 2} ${s.x} ${y}`;
-      if (i < chain.length - 1) path += `L${s.x} ${y + NODE.height}`;
+      const last = i === chain.length - 1;
+      const end = last ? y - 0.15 : y;
+      path += `C${before} ${start + GAP.y * 0.55} ${s.x} ${start + GAP.y * 0.4} ${s.x} ${end}`;
+      path += last ? `M${s.x - HEAD} ${end - HEAD}L${s.x} ${end}L${s.x + HEAD} ${end - HEAD}` : `L${s.x} ${y + height}`;
     });
     return { from, to, path };
   });
   return {
     width: Math.max(...all.map((s) => s.x + s.width / 2)) + MARGIN,
-    height: top(rows.length - 1) + NODE.height + MARGIN,
+    height: top(rows.length - 1) + height + MARGIN,
     at,
     edges,
   };

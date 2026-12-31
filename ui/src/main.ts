@@ -9,13 +9,14 @@ import { startVoice, type VoiceKey } from "./voice";
 import { listFonts, resizeChat, startLook } from "./look";
 import { shortcutsToTell, startShortcuts } from "./shortcuts";
 import { used, waysUsed } from "./ways";
-import { MapView, type Topic } from "./map";
+import { welcome } from "./welcome";
+import { label, MapView, SMALLEST, type Start as ConceptStart, type Topic } from "./map";
 import { animateDialogs, closeTopDialog, fadeWords, fly, follower } from "./motion";
 import { drawMath } from "./math";
 import { closeVisual, showVisual, tryOut, visualShown, type Visual } from "./visual";
 
 interface Summary { id: string; title: string; updated: number; kind: "chat" | "lesson" | "review" | "exam" }
-type Place = "course" | "vault"
+type Place = "course" | "vault" | "other"
 interface PageRef { file: string; page: number }
 interface FolderState { folder: string; files: number; error: string | null }
 interface Progress { reached: number; total: number; finished: boolean }
@@ -119,14 +120,8 @@ function draw() {
       return node;
     }),
   );
-  if (chat.lesson !== null && !chat.messages.length) {
-    list.append(element("p", "welcome", "Say what you want to learn and why. With Files you can link the course files to follow, otherwise the tutor looks for them. What you show you know is recorded, and you can undo it."));
-  }
-  if (chat.note !== null && !chat.messages.length) {
-    list.append(element("p", "welcome", `The tutor will read ${noteName(chat.note)} and point out errors, gaps and unclear passages, with hints rather than corrections. It reads the note again at each message, so you can edit it in Obsidian and ask again.`));
-  }
-  if (chat.exam && !chat.messages.length) {
-    list.append(element("p", "welcome", "Say what to be examined on, and link the course files if you want. An exam has 3 topics unless you ask otherwise: the tutor gives hints but no explanations until the end. You can ask for a coding exam, or for a mock exam without hints."));
+  if (!chat.messages.length && chat.live === null && !chat.id) {
+    list.append(chat.exam ? welcome("exam") : chat.note !== null ? welcome("review", noteName(chat.note)) : welcome(chat.lesson !== null ? "lesson" : "chat"));
   }
   input.placeholder = !needsTools(chat) ? "Ask something" : "Answer or ask something";
   if (chat.live !== null) {
@@ -153,13 +148,15 @@ function draw() {
 function planView({ topic, current, proposed }: Plan, last: boolean) {
   const box = element("div", "graph");
   const view = new MapView(box, (concept) => {
+    if (!concept && !selected) return;
     selected = selected === concept ? "" : concept;
-    view.draw(topic.concepts, { selected, current: current ?? "" });
+    view.draw(topic.concepts, { selected, current: current ?? "", progress: !proposed });
   });
   let selected = "";
-  const size = view.draw(topic.concepts, { current: current ?? "" });
-  const room = Math.min(list.clientWidth - 42, size.width);
-  box.style.height = `${Math.ceil(Math.max(0.5, room / size.width) * size.height)}px`;
+  const size = view.draw(topic.concepts, { current: current ?? "", progress: !proposed });
+  const unit = parseFloat(getComputedStyle(document.documentElement).fontSize);
+  const scale = Math.min(1, Math.max(SMALLEST, (list.clientWidth - 72) / (size.width * unit)));
+  box.style.height = `${scale * size.height + 1}rem`; // with a scroll bar
   const all = element("section", "plan");
   all.setAttribute("aria-label", proposed ? "Proposed plan" : "Map of the topic");
   const goal = element("p", "hint");
@@ -305,7 +302,10 @@ function jobList(jobs: Job[]) {
 function drawState() {
   drawWork();
   const running = chat.live !== null;
-  sendButton.textContent = running ? "Stop" : "Send";
+  sendButton.toggleAttribute("data-stop", running);
+  sendButton.ariaLabel = running ? "Stop" : "Send";
+  sendButton.title = running ? "Stop the reply" : "Send (Enter). Shift+Enter starts a new line";
+  sendButton.disabled = running && !chat.id; // a new chat can be stopped once it has been saved, a moment later
   $("error").textContent = chat.error ?? "";
   $("error").hidden = !chat.error;
   for (const item of $("sessions").querySelectorAll("li")) {
@@ -366,28 +366,81 @@ async function showPage(page: PageRef) {
   }
 }
 
+interface LessonMap { topic: Topic; current: string | null; starts: Record<string, ConceptStart> }
+let shownMap: LessonMap | null = null;
+let mapOpen = false;
+let mapSelected = "";
+/** The first click on a concept shows its links, the second goes to where it was started. */
 const lessonMap = new MapView($("lesson-map-box"), (concept) => {
-  if (chat.lesson) openKnowledge(chat.lesson, concept);
+  if (!shownMap) return;
+  const start = shownMap.starts[concept];
+  if (concept && concept === mapSelected && start) return goTo(start);
+  mapSelected = concept === mapSelected ? "" : concept;
+  drawMapOf(shownMap);
 });
 
+function goTo({ session, message }: ConceptStart) {
+  closeMap();
+  if (session !== chat.id) return void open(session, message);
+  reveal(message);
+}
+
+function drawMapOf(map: LessonMap) {
+  const { concepts } = map.topic;
+  lessonMap.draw(concepts, { selected: mapSelected, current: map.current ?? "", progress: true });
+  const chosen = concepts.find((c) => c.id === mapSelected);
+  const foot = $("lesson-map-foot");
+  if (!chosen) return foot.replaceChildren(element("span", "", "Click a concept to see what it is linked to."));
+  const name = element("strong", "");
+  name.innerHTML = chosen.name; // rendered by the Rust side, like the messages
+  drawMath(name);
+  const start = map.starts[chosen.id];
+  foot.replaceChildren(name, element("span", "", label(chosen)));
+  if (!start) return;
+  const go = element("button", "", start.session === chat.id ? "Go to where it started" : "Open the chat where it started");
+  go.onclick = () => goTo(start);
+  foot.append(go);
+}
+
+function closeMap() {
+  mapOpen = false;
+  mapSelected = "";
+  const button = $("lesson-map-open");
+  button.textContent = "Map";
+  button.setAttribute("aria-expanded", "false");
+  const box = $("lesson-map");
+  if (box.hidden) return;
+  // It fades away first, unless it is opened again meanwhile.
+  box.toggleAttribute("data-closing", true);
+  setTimeout(() => {
+    if (mapOpen) return;
+    box.hidden = true;
+    lessonMap.clear(); // so that it opens on the current concept again
+  }, 180);
+}
+
 /** Shows, hides or refreshes the map of the open lesson. */
-async function drawLessonMap(show = !$("lesson-map").hidden) {
+async function drawLessonMap(show = mapOpen) {
   const shown = chat;
   const button = $("lesson-map-open");
   button.hidden = !shown.lesson || !shown.id;
   const map = show && !button.hidden
-    ? await invoke<{ topic: Topic; current: string | null } | null>("lesson_map", { session: shown.id })
+    ? await invoke<LessonMap | null>("lesson_map", { session: shown.id })
     : null;
   if (chat !== shown) return; // another chat was opened meanwhile
-  $("lesson-map").hidden = !map;
-  button.setAttribute("aria-expanded", String(!!map));
-  if (!map) return;
+  if (!map) return closeMap();
+  mapOpen = true;
+  shownMap = map;
+  $("lesson-map").removeAttribute("data-closing");
+  $("lesson-map").hidden = false;
+  button.textContent = "Close map";
+  button.setAttribute("aria-expanded", "true");
   const { concepts, name } = map.topic;
   const steps = concepts.filter((c) => !c.root && !c.goal);
   const covered = steps.filter((c) => c.status !== "new" && c.status !== "learning").length;
   $("lesson-map-title").textContent = name;
   $("lesson-map-note").textContent = `${covered} of ${steps.length} covered`;
-  lessonMap.draw(concepts, { current: map.current ?? "" });
+  drawMapOf(map);
 }
 
 function recordList(records: Recorded[]) {
@@ -607,8 +660,14 @@ async function open(id: string, message: string | null = null) {
   draw();
   toBottom();
   input.focus();
-  const found = message && list.querySelector(`article[data-id="${message}"]`);
+  if (message) reveal(message);
+}
+
+/** Scrolls to a message and marks it. */
+function reveal(message: string) {
+  const found = list.querySelector(`article[data-id="${message}"]`);
   if (!found) return;
+  list.querySelector("[data-found]")?.removeAttribute("data-found");
   found.toggleAttribute("data-found", true); // first, since it comes with a margin
   found.scrollIntoView({ block: "start" });
 }
@@ -1045,7 +1104,7 @@ function apiKeyForm(state: Pick<KeyState, "name" | "saved" | "variable" | "error
 /** Signing in with a ChatGPT plan, in the place where the others take a key. */
 function planForm(state: KeyState, problem = ""): HTMLElement {
   connect(state);
-  const box = element("div", "key");
+  const box = element("div", "key signing");
   const row = element("div", "field");
   const note = element("p", "hint", problem || state.error || (
     state.saved ? `Signed in${state.account ? ` as ${state.account}` : ""}.`
@@ -1095,43 +1154,54 @@ const programs = {
   claudecode: { command: "set_claude_code", program: "claude", label: "Use Claude Code CLI", about: "Runs Claude Code: the claude program on this computer." },
 };
 
-/** A switch and the program's path: the sign-in is the program's own business. */
+/** A switch and the program's path, each saved as it is changed: the sign-in is the program's own business. */
 function programForm(state: KeyState, provider: keyof typeof programs): HTMLElement {
   const { command, program, label: title, about } = programs[provider];
-  connect(state);
   const form = element("form", "key") as HTMLFormElement;
   const toggle = document.createElement("input");
   toggle.type = "checkbox";
   toggle.setAttribute("role", "switch");
-  toggle.checked = state.saved;
   const label = element("label", "switch") as HTMLLabelElement;
-  label.append(toggle, title);
+  label.append(title, toggle);
   const path = document.createElement("input");
-  path.value = state.account ?? "";
   path.placeholder = `Path of the ${program} program`;
   path.spellcheck = false;
   path.setAttribute("aria-label", `Path of the ${program} program`);
-  const save = element("button", "primary", "Save");
   const row = element("div", "field");
-  row.append(path, save);
-  const note = element("p", "hint", state.error
-    ?? (state.saved ? `On. It uses the sign-in of the ${program} program.` : `${about} Run it once in a terminal to sign in.`));
-  const store = async () => {
-    try {
-      const next = await invoke<KeyState>(command, { enabled: toggle.checked, path: path.value });
-      models.delete(provider);
-      form.replaceWith(programForm(next, provider));
-      if (next.saved && !next.error) loadModels(provider).catch(fail);
-      else drawChoice();
-    } catch (e) {
-      note.textContent = String(e);
-    }
+  row.append(path);
+  const note = element("p", "hint");
+  // In place, since a new switch would jump to its position instead of sliding there.
+  const draw = (state: KeyState) => {
+    connect(state);
+    toggle.checked = state.saved;
+    path.value = state.account ?? "";
+    note.textContent = state.error
+      ?? (state.saved ? `On. It uses the sign-in of the ${program} program.` : `${about} Run it once in a terminal to sign in.`);
+  };
+  // One at a time: clicking the switch right after typing a path saves twice.
+  let saving = Promise.resolve();
+  let asked = 0;
+  const store = () => {
+    const turn = ++asked;
+    const wanted = { enabled: toggle.checked, path: path.value };
+    saving = saving.then(async () => {
+      try {
+        const next = await invoke<KeyState>(command, wanted);
+        models.delete(provider);
+        if (turn !== asked) return; // a later change is about to be saved
+        if (path.value !== wanted.path) next.account = path.value; // being typed again
+        draw(next);
+        if (next.saved && !next.error) loadModels(provider).catch(fail);
+        else drawChoice();
+      } catch (e) {
+        note.textContent = String(e);
+      }
+    });
   };
   toggle.onchange = store;
-  form.onsubmit = (event) => {
-    event.preventDefault();
-    store();
-  };
+  path.onchange = store; // on Enter, or on leaving the field
+  form.onsubmit = (event) => event.preventDefault();
+  draw(state);
   form.append(label, row, note);
   return form;
 }
@@ -1226,7 +1296,7 @@ $("knowledge-open").onclick = () => openKnowledge();
 function begin(lesson: string | null, text = "", note: string | null = null, exam = false) {
   closeKnowledge();
   closeVisual();
-  $("lesson-map").hidden = true;
+  closeMap();
   chat = blank(lesson, note, exam);
   draw();
   if (text) setInput(text);
@@ -1254,7 +1324,7 @@ async function drawFound() {
   try {
     const found = await invoke<string[] | null>("find_files", { place: shown.place, query: $<HTMLInputElement>("finder-search").value });
     if (now !== asked) return;
-    if (!found) return message(`Choose your ${shown.place === "vault" ? "notes" : "course"} folder in Settings first.`);
+    if (!found) return message(`Choose your ${shown.place === "vault" ? "notes" : "course"} folders in Settings first.`);
     if (!found.length) return message("Nothing found");
     $("finder-list").replaceChildren(...found.map((path) => {
       const item = document.createElement("li");
@@ -1350,7 +1420,7 @@ $("new-review").onclick = () => openFinder({
 $("new-lesson").onclick = () => begin("");
 $("new-exam").onclick = () => begin(null, "", null, true);
 onStudy((topic, name) => begin(topic, `Let's continue with ${name}.`));
-onOpenSession((id) => open(id));
+onOpenSession((id, message) => open(id, message));
 $("composer").onsubmit = (event) => {
   event.preventDefault();
   if (chat.live !== null) {
@@ -1379,46 +1449,49 @@ for (const role of ["tutor", "helper", "vision"] as const) {
   };
 }
 $("model-search").oninput = drawModels;
-const places: Record<Place, string> = { course: "PDF", vault: "note" };
-function folderState(place: Place, { folder, files, error }: FolderState) {
-  $<HTMLInputElement>(place).value = folder;
-  const what = places[place] + (files === 1 ? "" : "s");
-  $(`${place}-state`).textContent = error ?? (folder ? `${files} ${what} found.` : "No folder chosen.");
-}
-for (const place of Object.keys(places) as Place[]) {
-  $(`${place}-form`).onsubmit = async (event) => {
-    event.preventDefault();
-    try {
-      folderState(place, await invoke<FolderState>("set_folder", { place, folder: $<HTMLInputElement>(place).value }));
-    } catch (e) {
-      $(`${place}-state`).textContent = String(e);
-    }
-  };
-}
-function drawFolders(folders: FolderState[]) {
-  $("extra-list").replaceChildren(...folders.map(({ folder, files, error }) => {
+const places: Record<Place, string> = { course: "PDF", vault: "note", other: "file" };
+/** One list per use. A click on a folder shows what can be done with it. */
+function drawFolders(place: Place, folders: FolderState[]) {
+  $(`${place}-state`).textContent = "";
+  $(`${place}-list`).replaceChildren(...folders.map(({ folder, files, error }) => {
     const item = element("li", "");
-    const remove = element("button", "", "Remove") as HTMLButtonElement;
-    remove.type = "button";
-    remove.onclick = () => changeFolders("remove_folder", folder);
-    item.append(element("span", "", folder), element("small", "hint", error ?? `${count(files)} file${files === 1 ? "" : "s"}`), remove);
+    const open = element("button", "folder") as HTMLButtonElement;
+    open.append(element("span", "", folder), element("small", error ? "bad" : "", error ?? `${count(files)} ${places[place]}${files === 1 ? "" : "s"}`));
+    open.title = folder;
+    const actions = element("div", "field");
+    const button = (label: string, action: () => void, className = "") => {
+      const node = element("button", className, label) as HTMLButtonElement;
+      node.onclick = action;
+      actions.append(node);
+    };
+    button("Change…", () => changeFolders(place, "choose_folder", { instead: folder }));
+    button("Remove", () => changeFolders(place, "remove_folder", { folder }));
+    const show = (on: boolean) => { actions.hidden = !on; open.setAttribute("aria-expanded", String(on)); };
+    open.onclick = () => {
+      const on = Boolean(actions.hidden);
+      for (const other of document.querySelectorAll<HTMLElement>(".folder[aria-expanded=true]")) if (other !== open) other.click();
+      show(on);
+    };
+    show(false);
+    item.append(open, actions);
     return item;
   }));
 }
-async function changeFolders(command: "add_folder" | "remove_folder", folder: string) {
+async function changeFolders(place: Place, command: "choose_folder" | "remove_folder", what: { instead?: string; folder?: string }) {
+  // The system's window doesn't stop clicks here, and one at a time is enough.
+  const buttons = document.querySelectorAll<HTMLButtonElement>(".folders button");
+  buttons.forEach((b) => (b.disabled = true));
+  $(`${place}-state`).textContent = "";
   try {
-    drawFolders(await invoke<FolderState[]>(command, { folder }));
-    $("extra-state").textContent = "";
-    if (command === "add_folder") $<HTMLInputElement>("extra").value = "";
+    const folders = await invoke<FolderState[] | null>(command, { place, ...what });
+    if (folders) drawFolders(place, folders);
   } catch (e) {
-    $("extra-state").textContent = String(e);
+    $(`${place}-state`).textContent = String(e);
+  } finally {
+    buttons.forEach((b) => (b.disabled = false));
   }
 }
-$("extra-form").onsubmit = (event) => {
-  event.preventDefault();
-  const folder = $<HTMLInputElement>("extra").value.trim();
-  if (folder) changeFolders("add_folder", folder);
-};
+for (const place of Object.keys(places) as Place[]) $(`${place}-add`).onclick = () => changeFolders(place, "choose_folder", {});
 const settingsTabs = [...document.querySelectorAll<HTMLElement>("#settings-tabs button")];
 function showSettingsTab(shown: HTMLElement) {
   for (const tab of settingsTabs) {
@@ -1446,9 +1519,8 @@ function openSettings() {
   listFonts().catch(fail);
   $("models-state").textContent = "";
   drawStandard();
-  invoke<FolderState[]>("extra_folders").then(drawFolders, (e) => { $("extra-state").textContent = String(e); });
   for (const place of Object.keys(places) as Place[]) {
-    invoke<FolderState>("folder_state", { place }).then((s) => folderState(place, s), (e) => { $(`${place}-state`).textContent = String(e); });
+    invoke<FolderState[]>("folders", { place }).then((all) => drawFolders(place, all), (e) => { $(`${place}-state`).textContent = String(e); });
   }
 }
 $("settings-open").onclick = openSettings;
@@ -1457,8 +1529,11 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "Tab") event.preventDefault();
 });
 $("settings-close").onclick = () => settingsDialog.close();
-$("lesson-map-open").onclick = () => drawLessonMap($("lesson-map").hidden === true).catch(fail);
-$("lesson-map-close").onclick = () => { drawLessonMap(false).catch(fail); input.focus(); };
+$("lesson-map-open").onclick = () => {
+  if (!mapOpen) return void drawLessonMap(true).catch(fail);
+  closeMap();
+  input.focus();
+};
 /** Does what clicking a button would, if it can be clicked now. */
 function press(id: string) {
   const button = $<HTMLButtonElement>(id);
@@ -1486,7 +1561,7 @@ function escape() {
   if (menu) menu.hidePopover();
   else if (closeTopDialog()) return true;
   else if (!$("knowledge").hidden) $("back").hidden ? backToChat() : press("back");
-  else if (!$("lesson-map").hidden) press("lesson-map-close");
+  else if (mapOpen) press("lesson-map-open");
   else if (visualShown()) press("visual-close");
   else return false;
   return true;

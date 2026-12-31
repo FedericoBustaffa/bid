@@ -22,7 +22,7 @@ reviews notes, examines, and remembers what you know.
 
 | Mode        | What it does                                                        |
 | ----------- | ------------------------------------------------------------------- |
-| Chat        | Free questions                                                      |
+| Chat        | Free questions, visuals and coding exercises, recording nothing     |
 | Teach       | Probe, plan, teach in small pieces, check before going on           |
 | Practice    | Oral, written and coding exams, no explanations until the debrief   |
 | Note review | Conceptual errors, then gaps, then grammar; images only when asked  |
@@ -134,7 +134,7 @@ bid-data/
   wrong ones. Its code runs in a sealed frame: it can't reach the app, files or the network,
   and loops that never end are stopped. The code is saved with the session, and synced. Save
   writes a still figure as SVG, anything else as HTML, in the downloads folder.
-- **Code** (built): in lessons and exams the tutor can give an exercise, and a small Python
+- **Code** (built): in lessons, exams and open chats the tutor can give an exercise, and a small Python
   editor opens below its reply. The app runs the tutor's solution to get the expected
   results, then counts the tests the student's code passes, some of them hidden. All code,
   the tutor's too, runs isolated: no personal files, no network, limited time and memory.
@@ -151,7 +151,7 @@ bid-data/
   - While it works, a line above the message box says on what, for how long and with which model.
     Then the reply keeps what was done, with its report, sources and cost. In exams it doesn't
     say what the job is about.
-  - Files: it reads the course folder, the vault and other folders added in Settings, on each
+  - Files: it reads the course folders, the vaults and other folders added in Settings, on each
     device. Never anything else, hidden files or links, and it can't write. No web search yet.
 - **Reusing the prompt** (built): what changes with each message, such as the learner memory and
   the lesson's state, goes after the chat, so that providers charge less for all that came
@@ -160,24 +160,26 @@ bid-data/
   and each message says what is set up here, whether a tablet is connected, the current shortcuts,
   and how often the pen, photos and dictation were used on this computer. So it can suggest the way of
   answering that suits the task and the student. A new feature has to be added to that file.
-- **Course material** (built): in lessons, exams and note reviews the tutor uses the PDFs of one folder,
+- **Course material** (built): in lessons, exams and note reviews the tutor uses the PDFs of the folders
   chosen on each device, or works from the files linked to the session with a fuzzy finder. It reads their text, and looks at pages as pictures for figures
-  and formulas. The app only reads, and only inside that folder. Each reply shows the
+  and formulas. The app only reads, and only inside those folders. With several, a file's path starts with
+  its folder's name; paths kept from when there was one still open. Each reply shows the
   pages it read, and a click opens them. The text is taken once and cached on the device.
 - **Exams** (built): 3 concepts by default, chosen from the weak and never examined ones
   first. The app allows one open question at a time, refuses repeated questions, counts a
   right result without sound reasoning as wrong, and accepts code only when its tests pass.
   The tutor's solutions are saved with the session, and synced, but not shown in the app.
   What was recorded appears at the end.
-- **Note review** (built): you pick one note from the vault, whose folder is chosen on
+- **Note review** (built): you pick one note from the vaults, whose folders are chosen on
   each device. The tutor gets that note, again at each message so your edits are seen,
   and the app has no way to change it. Its text isn't saved in the session, but the
   tutor's replies may quote it. Reviews don't write in the learner memory.
 - **Plan** (built): in a new lesson the tutor proposes a plan, drawn as a dependency graph in
   its reply. Nothing is recorded until you agree, and the app refuses to save a new topic
   that wasn't shown first. A lesson on a known topic starts with that topic's graph.
-- **Lesson map** (built): an overlay with the lesson's topic, the status of each concept
-  and the current one highlighted.
+- **Lesson map** (built): an overlay on the blurred chat, with the current concept highlighted and
+  those still to come dimmed. Maps in a chat leave out what a plan only assumes; the one in Knowledge has everything. A click on a concept shows its links, and a second one goes to the reply
+  where it was started. It doesn't lead to Knowledge, while Knowledge leads to the chats.
 - **Handwriting** (built): **Handwriting** in a chat shows a QR code.
   The tablet or phone that scans it can send pages to that chat.
   - Devices (agreed): an Android tablet with its pen, an Android phone.

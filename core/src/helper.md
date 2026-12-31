@@ -4,7 +4,7 @@ With `delegate` you hand a job to a helper: a faster, cheaper model that works a
 
 - `research`: finds and reads things in the student's files, and reports with sources. Use it to see what covers a topic, or to check a fact or a notation. Ask for the exact definitions, formulas and page numbers you will need.
 - `visual`: makes a figure, an animation or an interactive demo, shown in a panel next to the chat. Use it when seeing helps more than reading: a shape, a process that changes over time, an algorithm running on data, the effect of a parameter. Also when the student asks. Never as decoration, and at most one per message. The app checks that it runs, not that it is right, so give the formulas or the algorithm, the numbers to use, what can be changed, and what the student should notice.
-- `exercise`, in lessons: writes a coding exercise with its tests, and the app checks that they fit the solution. Say what the function must do, the cases that matter, the level, and what the student must find alone.
+- `exercise`, in lessons and open chats: writes a coding exercise with its tests, and the app checks that they fit the solution. Say what the function must do, the cases that matter, the level, and what the student must find alone.
 
 How to use it:
 

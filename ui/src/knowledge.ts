@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { html, label, make, MapView, names, type Concept, type Status, type Topic, type Moment } from "./map";
+import { html, label, make, MapView, names, type Concept, type Status, type Start, type Topic, type Moment } from "./map";
 
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -14,11 +14,10 @@ let latestRequest = 0;
 const map = new MapView($("map"), (id) => {
   selected = id === selected ? "" : id;
   draw();
-});
+}, true);
 
-/** Opens on a concept, if given. */
-export async function openKnowledge(topic = "", concept = "") {
-  [topicId, selected] = [topic, concept];
+export async function openKnowledge() {
+  [topicId, selected] = ["", ""];
   map.fit();
   view.hidden = false;
   $("chat").hidden = true;
@@ -31,7 +30,7 @@ export function closeKnowledge() {
 }
 
 let study = (_topic: string, _name: string) => {};
-let openSession = (_id: string) => {};
+let openSession = (_id: string, _message?: string) => {};
 /** What to do when the student wants a lesson on a topic. */
 export const onStudy = (action: typeof study) => { study = action; };
 /** What to do when the student wants to see where evidence comes from. */
@@ -146,6 +145,15 @@ function conceptDetail(topic: Topic, concept: Concept): HTMLElement[] {
     button.onclick = () => openSheet(topic.id, concept.sheet!);
     out.push(button);
   }
+  const start = make("button", "", "Go to where it started");
+  start.hidden = true;
+  out.push(start);
+  invoke<Record<string, Start>>("concept_starts", { topic: topic.id }).then((starts) => {
+    const at = starts[concept.id];
+    if (!at) return;
+    start.onclick = () => openSession(at.session, at.message);
+    start.hidden = false;
+  }, showError);
   if (concept.sources) out.push(make("h3", "", "Where"), html("p", concept.sources));
   // Some may belong to other topics, which this map doesn't show.
   const requires = topics.flatMap((t) => t.concepts.filter((c) => concept.requires.includes(c.id)).map((c) => ({ t, c })));

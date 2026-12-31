@@ -167,6 +167,13 @@ pub fn workshop(messages: &[Message]) -> Workshop {
     Workshop::new(last(|m| m.exercise.is_some()).and_then(|m| m.exercise.clone()), last(|m| m.attempt.is_some()).and_then(|m| m.attempt.clone()))
 }
 
+/// The reply where a concept was started: the first one on it, if the tutor said so, or else the
+/// first that recorded something about it, which `about` tells from the record's id.
+pub fn started(messages: &[Message], concept: &str, about: impl Fn(&Uuid) -> bool) -> Option<Uuid> {
+    let on = messages.iter().find(|m| m.concept.as_deref() == Some(concept));
+    on.or_else(|| messages.iter().find(|m| m.records.iter().flat_map(|r| &r.entries).any(&about))).map(|m| m.id)
+}
+
 /// The exercise the student can work on now, if any.
 pub fn open_exercise(messages: &[Message]) -> Option<Exercise> {
     let workshop = workshop(messages);
@@ -411,6 +418,18 @@ mod tests {
     }
     fn texts(store: &Store, session: Uuid) -> Vec<String> {
         store.load(session).unwrap().into_iter().map(|m| m.text).collect()
+    }
+
+    #[test]
+    fn a_concept_starts_where_the_tutor_says_or_where_it_was_first_recorded() {
+        let entry = Uuid::now_v7();
+        let mut all: Vec<Message> = (0..4).map(|_| Message::new(None, Role::Assistant, "x".into())).collect();
+        all[0].records = vec![Recorded { label: "answer".into(), entries: vec![entry] }];
+        all[2].concept = Some("a".into());
+        all[3].concept = Some("a".into());
+        assert_eq!(started(&all, "a", |e| *e == entry), Some(all[2].id));
+        assert_eq!(started(&all, "b", |e| *e == entry), Some(all[0].id));
+        assert_eq!(started(&all, "b", |_| false), None);
     }
 
     #[test]

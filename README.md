@@ -113,12 +113,12 @@ npm run tauri build -- --no-bundle # the program: target/release/bid
 
 On macOS (14.5 or later), `npm run tauri build` also makes the app and its `.dmg`.
 
-Then open Settings, Providers, choose how to reach a model, and start a **New lesson**.
+Then open Settings, Providers, choose how to reach a model, and press **Learn**.
 
 ### Optional
 
-Lessons, exams and note reviews can use your course PDFs: choose their folder in Settings, or
-set `COURSE_DIR`. To review notes, choose your Obsidian vault there too. Both are only read. The
+Lessons, exams and note reviews can use your course PDFs: choose their folders in Settings, or
+set `COURSE_DIR`. To review notes, choose your Obsidian vaults there too. Both are only read. The
 tutor's helper searches these folders, and any other that you add there. What it reads goes to the
 provider of its model.
 
@@ -150,7 +150,7 @@ comes back as text to check before sending. Enter ends it, Esc throws it away.
 
 | Keys | |
 |---|---|
-| Ctrl+L, E, R, N | New lesson, new exam, review a note, new chat |
+| Ctrl+L, E, R, N | Learn, practice, review a note, new chat |
 | Ctrl+K | Knowledge, or back to the chat |
 | Ctrl+F | Search every chat |
 | Ctrl+Page Up, Page Down | Previous and next chat |

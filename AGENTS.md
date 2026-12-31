@@ -66,7 +66,7 @@ To update later: `git pull`, then the same two commands.
    app shows the cost of each chat. Instead of a key, you can use a ChatGPT plan, or the
    Antigravity or Claude Code CLI: see `README.md`.
 2. Click the model's name at the top to choose a model.
-3. Start with New lesson, and name a topic. Folders and Sync in Settings are optional.
+3. Start with Learn, and name a topic. Folders and Sync in Settings are optional.
 
 If there is no keyring (some Linux desktops), set `OPENROUTER_API_KEY`, `GEMINI_API_KEY`,
 `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` yourself in the terminal that starts the app.
