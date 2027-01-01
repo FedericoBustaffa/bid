@@ -1156,10 +1156,10 @@ fn unpair(app: State<'_, App>) {
 
 /// Reads a handwritten page. The student checks the text before it is sent.
 #[tauri::command]
-async fn read_handwriting(app: State<'_, App>, choice: Settings, picture: String) -> Result<Handwriting, String> {
+async fn read_handwriting(app: State<'_, App>, choice: Settings, pictures: Vec<String>) -> Result<Handwriting, String> {
     let Settings { provider, model, effort } = choice;
     let key = api_key(&app, provider).await?.ok_or_else(|| missing(provider, "or choose another model"))?;
-    handwriting::read(&app.clients[&provider], &key, &model, effort.as_deref(), picture).await
+    handwriting::read(&app.clients[&provider], &key, &model, effort.as_deref(), pictures).await
 }
 
 /// How a message the student is writing will look.

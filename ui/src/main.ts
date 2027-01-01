@@ -720,7 +720,7 @@ async function send(message: string | null, code: string | null = null, papers: 
       target.edit = null;
       target.papers = target.papers.filter((p) => !papers.includes(p));
       // The tablet's pages are drawings, the phone's are photos.
-      for (const p of papers) used(p.picture.startsWith("data:image/png") ? "pen" : "photo");
+      for (const p of papers) used(p.pictures[0].startsWith("data:image/png") ? "pen" : "photo");
       target.id = update.session;
       target.messages = update.messages;
       busy.set(update.session, target);
@@ -742,7 +742,7 @@ async function send(message: string | null, code: string | null = null, papers: 
       session: target.id,
       choice: target.choice,
       roles: target.roles,
-      ask: { message, edit, code, lesson: target.lesson, note: target.note, exam: target.exam, files: target.files, vision: currentModel()?.vision ?? false, tools: currentModel()?.tools ?? false, pictures: papers.map((p) => p.picture), usage: total(papers), ways: { ...waysUsed(), device: deviceFor(target), keys: shortcutsToTell() } },
+      ask: { message, edit, code, lesson: target.lesson, note: target.note, exam: target.exam, files: target.files, vision: currentModel()?.vision ?? false, tools: currentModel()?.tools ?? false, pictures: papers.flatMap((p) => p.pictures), usage: total(papers), ways: { ...waysUsed(), device: deviceFor(target), keys: shortcutsToTell() } },
       updates,
     });
   } catch (e) {

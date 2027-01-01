@@ -33,6 +33,9 @@
   /* White, like the page it uncovers, so it needs an edge to be seen there. */
   #ring { position: absolute; left: 0; top: 0; border-radius: 50%; background: rgb(255 255 255 / .6); border: 2px solid #fff; box-shadow: 0 0 0 1.5px #555, 0 1px 8px rgb(0 0 0 / .35); opacity: 0; transition: opacity .15s; pointer-events: none; }
   #ring.on { opacity: 1; }
+  /* How far down the page is, while it moves. */
+  #bar { position: absolute; right: 4px; top: 0; width: 5px; border-radius: 3px; background: #888; opacity: 0; transition: opacity .4s; pointer-events: none; }
+  #bar.on { opacity: .8; transition-duration: .1s; }
   #size { position: absolute; left: max(88px, env(safe-area-inset-left)); top: 66px; z-index: 4; display: flex; align-items: center; gap: 12px; padding: 12px 18px; border-radius: 14px; background: rgb(28 28 28 / .95); box-shadow: 0 4px 24px rgb(0 0 0 / .5); animation: appear .2s ease-out; }
   #size i { flex: none; border-radius: 50%; background: #fff; }
   #size input { width: min(46vw, 220px); height: 28px; margin: 0; accent-color: var(--accent); }
@@ -94,7 +97,7 @@
   <button id="eraser" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M8 20 3.6 15.6a2 2 0 0 1 0-2.8l8.8-8.8a2 2 0 0 1 2.8 0l4.8 4.8a2 2 0 0 1 0 2.8L11.6 20zM8 8.4l7.6 7.6M8 20h12"/></svg>Eraser</button>
   <button id="undo"><svg viewBox="0 0 24 24"><path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3"/></svg>Undo</button>
   <button id="redo"><svg viewBox="0 0 24 24"><path d="m15 14 5-5-5-5M20 9H10a6 6 0 0 0 0 12h3"/></svg>Redo</button>
-  <button id="whole"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>Fit</button>
+  <button id="whole"><svg viewBox="0 0 24 24"><path d="M3 4v16M21 4v16M7 12h10M10 9l-3 3 3 3M14 9l3 3-3 3"/></svg>Full width</button>
   <button id="clear"><svg viewBox="0 0 24 24"><path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8zM14 3v5h5M12 12v6M9 15h6"/></svg>New page</button>
   <button id="grid" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M4 4h16v16H4zM4 9.3h16M4 14.7h16M9.3 4v16M14.7 4v16"/></svg>Grid</button>
   <button id="dark" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></svg>Dark</button>
@@ -131,6 +134,9 @@
 const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const $ = (id) => document.getElementById(id);
 const room = document.querySelector("main"), WIDTH = 0.0022, TALL = 297 / 210;
+// Lengths on the page are in parts of its width, which is that of an A4 sheet: a millimetre is 1 / 210.
+// It has no end: there is always about a screen of empty page under what is written.
+let tall = TALL;
 // The strokes have no colour of their own, so what is written follows the board.
 const LIGHT = { page: "#fff", ink: "#111", grid: "#d2d2d2", around: "#161616" }, DARK = { page: "#000", ink: "#fff", grid: "#3c3c3c", around: "#1f1f1f" };
 let board = localStorage.board === "dark" ? DARK : LIGHT, grid = localStorage.grid !== "off";
@@ -148,56 +154,148 @@ const remember = () => { past.push(page()); if (past.length > 200) past.shift();
 
 function layout() {
   canvas = document.createElement("canvas");
-  room.replaceChildren(canvas, ring);
+  room.replaceChildren(canvas, ring, bar);
   box = canvas.getBoundingClientRect();
   canvas.width = Math.round(box.width * devicePixelRatio);
   canvas.height = Math.round(box.height * devicePixelRatio);
   // Fast (desynchronized) canvases and predicted ink felt no better on the tablet.
   ink = canvas.getContext("2d", { alpha: false });
   const before = fit;
-  fit = Math.min(box.width, box.height / TALL);
-  if (!view || view.width === before) view = { width: fit, x: (box.width - fit) / 2, y: (box.height - fit * TALL) / 2 };
-  hold();
+  fit = box.width;
+  if (!view) view = { width: fit, x: 0, y: 0 };
+  else if (view.width === before) view = { width: fit, x: 0, y: view.y * fit / before };
+  rest();
+  grow();
+  view = held(view);
   listen();
   redraw();
 }
 
-/** Lets the page go past the edges, up to the middle of the screen, so that it can't get lost. */
-function hold() {
-  view.width = Math.max(fit * 0.5, Math.min(fit * 8, view.width));
-  const keep = (at, size, space) => Math.min(space / 2, Math.max(space / 2 - size, at));
-  view.x = keep(view.x, view.width, box.width);
-  view.y = keep(view.y, view.width * TALL, box.height);
+/** Makes room under the last line. What is in view stays, also if it was erased. */
+function grow() {
+  const low = strokes.reduce((most, s) => Math.max(most, about(s).bottom), 0);
+  tall = Math.max(TALL, low + box.height / fit, Math.min(tall, (box.height - view.y) / view.width));
 }
 
+/** Where the page can be. Zoomed in, it can go past the edges, so that its sides are easy to reach. */
+function held({ width, x, y }) {
+  width = Math.max(fit * 0.5, Math.min(fit * 8, width));
+  const past = Math.max(0, width - fit), limit = (at, least, most) => Math.min(most, Math.max(least, at));
+  const [aside, above] = [Math.min(box.width / 2, past), Math.min(box.height / 2, past)];
+  return {
+    width,
+    x: width <= fit ? (box.width - width) / 2 : limit(x, box.width - width - aside, aside),
+    // On a whole pixel, so that what is drawn can be moved.
+    y: Math.round(limit(y, Math.min(0, box.height - width * tall), above) * devicePixelRatio) / devicePixelRatio,
+  };
+}
+
+// What is known of each stroke, worked out once, since they don't change after they are drawn.
+const known = new WeakMap();
+function about(s) {
+  const found = known.get(s);
+  if (found) return found;
+  const all = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity, dot: 0, kept: null };
+  let press = 0;
+  for (const [x, y, p] of s) {
+    all.left = Math.min(all.left, x);
+    all.right = Math.max(all.right, x);
+    all.top = Math.min(all.top, y);
+    all.bottom = Math.max(all.bottom, y);
+    press = Math.max(press, p);
+  }
+  // A tap of the pen: how wide the dot is. It has almost no pressure, and has to be seen anyway.
+  if (s.length && Math.hypot(all.right - all.left, all.bottom - all.top) < 0.0024) all.dot = WIDTH * Math.max(1.5, 0.8 + press);
+  if (active === null || s !== stroke) known.set(s, all);
+  return all;
+}
+
+function spot(to, x, y, across, v, color) {
+  to.fillStyle = color;
+  to.beginPath();
+  to.arc(v.x + x * v.width, v.y + y * v.width, across * v.width / 2, 0, 7);
+  to.fill();
+}
+const thick = (point) => WIDTH * (0.5 + point[2]);
 function segment(to, from, point, v, color) {
+  // A line of no length isn't drawn at all.
+  if (from[0] === point[0] && from[1] === point[1]) return spot(to, point[0], point[1], thick(point), v, color);
   to.lineCap = "round";
   to.strokeStyle = color;
-  to.lineWidth = WIDTH * v.width * (0.5 + point[2]);
+  to.lineWidth = thick(point) * v.width;
   to.beginPath();
   to.moveTo(v.x + from[0] * v.width, v.y + from[1] * v.width);
   to.lineTo(v.x + point[0] * v.width, v.y + point[1] * v.width);
   to.stroke();
 }
-function drawAll(to, v, color) {
-  for (const s of strokes) s.forEach((p, i) => segment(to, s[Math.max(0, i - 1)], p, v, color));
+function drawStroke(to, s, v, color) {
+  const { left, top, right, bottom, dot } = about(s);
+  if (dot && (active === null || s !== stroke)) spot(to, (left + right) / 2, (top + bottom) / 2, dot, v, color);
+  else s.forEach((p, i) => segment(to, s[Math.max(0, i - 1)], p, v, color));
 }
-/** Squares of 1 cm, with the page as an A4 sheet: 21 across. */
-function drawGrid(v) {
+/** Every stroke between two heights of the page. */
+function drawAll(to, v, color, from, until) {
+  for (const s of strokes) {
+    const { top, bottom } = about(s);
+    if (bottom >= from && top <= until) drawStroke(to, s, v, color);
+  }
+}
+/** Squares of 1 cm, with the page as wide as an A4 sheet: 21 across. */
+function drawGrid(v, top, high) {
   const step = v.width / 21;
   ink.fillStyle = board.grid;
-  for (let i = 1; i < 21; i++) ink.fillRect(Math.round(v.x + i * step), v.y, 1, v.width * TALL);
-  for (let i = 1; i < 29.7; i++) ink.fillRect(v.x, Math.round(v.y + i * step), v.width, 1);
+  for (let i = 1; i < 21; i++) ink.fillRect(Math.round(v.x + i * step), top, 1, high);
+  for (let i = Math.max(1, Math.ceil((top - v.y) / step)); v.y + i * step < top + high; i++) ink.fillRect(v.x, Math.round(v.y + i * step), v.width, 1);
 }
 const pixels = () => { const r = devicePixelRatio; return { width: view.width * r, x: view.x * r, y: view.y * r }; };
-function redraw() {
-  const v = pixels();
+/** Where the page was when it was last drawn. */
+let drawn = null;
+/** Draws a band of the screen, in its pixels. */
+function band(v, from, until) {
+  ink.save();
+  ink.beginPath();
+  ink.rect(0, from, canvas.width, until - from);
+  ink.clip();
   ink.fillStyle = board.around;
-  ink.fillRect(0, 0, canvas.width, canvas.height);
+  ink.fillRect(0, from, canvas.width, until - from);
   ink.fillStyle = board.page;
-  ink.fillRect(v.x, v.y, v.width, v.width * TALL);
-  if (grid) drawGrid(v);
-  drawAll(ink, v, board.ink);
+  const top = Math.max(from, v.y), high = Math.min(until, v.y + v.width * tall) - top;
+  if (high > 0) {
+    ink.fillRect(v.x, top, v.width, high);
+    if (grid) drawGrid(v, top, high);
+  }
+  drawAll(ink, v, board.ink, (from - v.y) / v.width - 0.01, (until - v.y) / v.width + 0.01);
+  ink.restore();
+}
+function redraw() {
+  drawn = pixels();
+  band(drawn, 0, canvas.height);
+  drawBar();
+}
+/** After the page only moved up or down, what was in view is moved and only the rest is drawn: a page full of ink takes too long for every frame. */
+function scroll() {
+  const v = pixels(), by = Math.round(v.y - drawn.y);
+  if (v.width !== drawn.width || v.x !== drawn.x || Math.abs(by) >= canvas.height) return redraw();
+  if (!by) return;
+  drawn = v;
+  ink.drawImage(canvas, 0, by);
+  if (by > 0) band(v, 0, by);
+  else band(v, canvas.height + by, canvas.height);
+  drawBar();
+}
+
+const bar = document.createElement("div");
+bar.id = "bar";
+let barred = 0, hiding = 0;
+function drawBar() {
+  if (view.y === barred) return;
+  barred = view.y;
+  const all = Math.max(box.height, view.width * tall), long = Math.max(36, box.height * box.height / all);
+  bar.style.height = `${long}px`;
+  bar.style.transform = `translateY(${(box.height - long) * Math.min(1, Math.max(0, -view.y / Math.max(1, all - box.height)))}px)`;
+  bar.classList.add("on");
+  clearTimeout(hiding);
+  hiding = setTimeout(() => bar.classList.remove("on"), 700);
 }
 
 const place = (e) => [(e.clientX - box.left - view.x) / view.width, (e.clientY - box.top - view.y) / view.width, e.pointerType === "pen" ? e.pressure : 0.5];
@@ -219,12 +317,31 @@ function hands() {
   return { x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2, far: Math.max(20, Math.hypot(a[0] - b[0], a[1] - b[1])) };
 }
 const take = () => { grip = fingers.size === 1 || fingers.size === 2 ? { ...hands(), view: { ...view }, loose: false } : null; };
-const show = () => { moving ||= requestAnimationFrame(() => { moving = 0; redraw(); }); };
+// The page moving by itself, until something else takes it.
+let going = 0;
+const rest = () => { cancelAnimationFrame(going); going = 0; };
+/** Goes on for a moment after a quick finger. */
+function glide(x, y) {
+  let last = performance.now();
+  const step = (now) => {
+    const time = Math.min(50, Math.max(0, now - last)), slower = Math.exp(-time / 325), was = view;
+    last = now;
+    view = held({ width: view.width, x: view.x + x * time, y: view.y + y * time });
+    x *= slower;
+    y *= slower;
+    if (time && view.x === was.x && view.y === was.y) return rest(); // at the edge
+    scroll();
+    going = Math.hypot(x, y) > 0.02 ? requestAnimationFrame(step) : 0;
+  };
+  going = requestAnimationFrame(step);
+}
+const show = () => { moving ||= requestAnimationFrame(() => { moving = 0; scroll(); }); };
 
 /** The pen came near: what is touching was a palm. If it just landed, what it moved goes back. */
-let landed = 0, resting = null;
+let landed = 0, resting = null, trail = [];
 function penNear(e) {
   penLast = e.timeStamp;
+  rest();
   if (!fingers.size) return;
   if (e.timeStamp - landed < 500) { view = resting; show(); }
   fingers.clear();
@@ -234,14 +351,22 @@ function penNear(e) {
 function finger(e) {
   if (e.type === "pointerdown") {
     if (active !== null || e.timeStamp - penLast < 400) return;
+    rest();
+    trail = [];
     if (!fingers.size) { landed = e.timeStamp; resting = { ...view }; }
     fingers.set(e.pointerId, [e.clientX - box.left, e.clientY - box.top]);
     take();
   } else if (!fingers.has(e.pointerId)) {
     return;
   } else if (e.type !== "pointermove") {
+    const loose = fingers.size === 1 && grip?.loose;
     fingers.delete(e.pointerId);
     take();
+    trail = trail.filter(([at]) => e.timeStamp - at < 100);
+    const [from, to] = [trail[0], trail.at(-1)];
+    if (still || !loose || e.type !== "pointerup" || trail.length < 2 || e.timeStamp - to[0] > 50) return;
+    const time = Math.max(8, to[0] - from[0]), [x, y] = [(to[1] - from[1]) / time, (to[2] - from[2]) / time];
+    if (Math.hypot(x, y) > 0.2) glide(x, y);
   } else {
     fingers.set(e.pointerId, [e.clientX - box.left, e.clientY - box.top]);
     if (!grip) return;
@@ -250,14 +375,18 @@ function finger(e) {
       const x = now.x - grip.x, y = now.y - grip.y;
       if (!grip.loose && Math.hypot(x, y) < 8) return; // only a touch
       grip.loose = true;
-      view = { width: grip.view.width, x: grip.view.x + x, y: grip.view.y + y };
+      trail.push([e.timeStamp, now.x, now.y]);
+      if (trail.length > 30) trail.shift();
+      const to = { width: grip.view.width, x: grip.view.x + x, y: grip.view.y + y };
+      view = held(to);
+      // Past the edge the finger takes it again from there, so that it comes back at once.
+      if (Math.abs(view.x - to.x) > 1 || Math.abs(view.y - to.y) > 1) grip = { ...now, view: { ...view }, loose: true };
     } else {
       // Around the point where the pinch began, so that zooming doesn't also move the page.
       const width = Math.max(fit * 0.5, Math.min(fit * 8, grip.view.width * now.far / grip.far));
       const grown = width / grip.view.width;
-      view = { width, x: grip.x - (grip.x - grip.view.x) * grown, y: grip.y - (grip.y - grip.view.y) * grown };
+      view = held({ width, x: grip.x - (grip.x - grip.view.x) * grown, y: grip.y - (grip.y - grip.view.y) * grown });
     }
-    hold();
     show();
   }
 }
@@ -304,12 +433,16 @@ function listen() {
     drawing = 0;
     settle();
     active = null;
+    if (strokes.at(-1) === stroke && about(stroke).dot) drawStroke(ink, stroke, pixels(), board.ink);
     penLast = e.timeStamp;
     // Nothing was erased, so there is nothing to undo.
     if (past.at(-1)?.strokes.length === strokes.length && past.at(-1).strokes.every((s, i) => s === strokes[i])) {
       past.pop();
       ahead = before;
     }
+    const end = view.y + view.width * tall;
+    grow();
+    if (end < box.height) redraw(); // the new part is in view
     keep();
   };
   canvas.onpointerleave = () => ring.classList.remove("on");
@@ -335,9 +468,14 @@ function wipe(points) {
   for (const to of points) {
     const from = wiped ?? to;
     wiped = to;
-    strokes = strokes.filter((s) => !touched(s, from, to, reach));
+    const [left, right] = [Math.min(from[0], to[0]) - reach, Math.max(from[0], to[0]) + reach];
+    const [top, bottom] = [Math.min(from[1], to[1]) - reach, Math.max(from[1], to[1]) + reach];
+    strokes = strokes.filter((s) => {
+      const at = about(s);
+      return at.right < left || at.left > right || at.bottom < top || at.top > bottom || !touched(s, from, to, reach);
+    });
   }
-  if (strokes.length !== before) show();
+  if (strokes.length !== before) redraw();
 }
 /** How far a point is from the line between two others. */
 function away(p, a, b) {
@@ -368,17 +506,50 @@ slider.oninput = () => {
 slider.onchange = () => ring.classList.remove("on");
 
 const tools = () => { $("undo").disabled = !past.length && !strokes.length; $("redo").disabled = !ahead.length; };
-/** The page stays on this tablet until the next one, in case the browser closes it. */
+// The page stays on this tablet until the next one, in case the browser closes it. Each stroke is
+// kept as the steps between its points, in whole numbers, which takes a third of the room.
+const FINE = [10000, 10000, 100];
+function pack(s) {
+  let last = [0, 0, 0];
+  return s.map((p) => {
+    const now = p.map((n, i) => Math.round(n * FINE[i])), step = now.map((n, i) => n - last[i]);
+    last = now;
+    return step.join(",");
+  }).join(" ");
+}
+function unpack(text) {
+  const now = [0, 0, 0];
+  return text.split(" ").map((step) => {
+    step.split(",").forEach((n, i) => { now[i] += +n; });
+    return now.map((n, i) => n / FINE[i]);
+  });
+}
+let keeping = 0, crowded = false;
+function keepNow() {
+  clearTimeout(keeping);
+  keeping = 0;
+  try {
+    localStorage.page = JSON.stringify({ id, ink: strokes.filter((s) => s.length).map((s) => (about(s).kept ??= pack(s))).join(";") });
+    crowded = false;
+  } catch {
+    if (!crowded) say("This page is too long to be kept here if the page is closed. Send it, then start a new one.", true);
+    crowded = true;
+  }
+}
+/** Waits for the pen to rest. */
 function keep() {
   tools();
-  try {
-    localStorage.page = JSON.stringify({ id, strokes: strokes.map((s) => s.map((p) => p.map((n) => +n.toFixed(4)))) });
-  } catch { /* full or not allowed: the page still works */ }
+  clearTimeout(keeping);
+  keeping = setTimeout(() => (active === null ? keepNow() : keep()), 500);
 }
+addEventListener("visibilitychange", () => { if (document.hidden && keeping) keepNow(); });
+addEventListener("pagehide", () => { if (keeping) keepNow(); });
 function start() {
   try {
     const kept = JSON.parse(localStorage.page);
-    if (kept.strokes.every((s) => s.every((p) => p.length === 3 && p.every(Number.isFinite)))) ({ id, strokes } = kept);
+    // Before, every point was written in full.
+    const all = kept.strokes ?? kept.ink.split(";").filter(Boolean).map(unpack);
+    if (all.every((s) => s.every((p) => p.length === 3 && p.every(Number.isFinite)))) [id, strokes] = [kept.id, all];
   } catch { /* nothing kept */ }
   id ??= crypto.randomUUID();
   tools();
@@ -415,23 +586,26 @@ $("eraser").onclick = () => {
 // Anything else done meanwhile puts the size away.
 addEventListener("pointerdown", (e) => { if (!e.target.closest("#size, #eraser")) $("size").hidden = true; }, true);
 $("whole").onclick = () => {
-  if (view.width === fit) { view = null; return layout(); }
-  // Glides to the whole page.
-  const from = { ...view }, to = { width: fit, x: (box.width - fit) / 2, y: (box.height - fit * TALL) / 2 }, began = performance.now();
+  if (view.width === fit) return;
+  rest();
+  // Glides there, and what is in the middle stays there.
+  const middle = (box.height / 2 - view.y) / view.width;
+  const from = { ...view }, to = held({ width: fit, x: 0, y: box.height / 2 - middle * fit }), began = performance.now();
   const step = (now) => {
-    if (active !== null || fingers.size) return; // taken in hand meanwhile
     const part = still ? 1 : Math.min(1, Math.max(0, now - began) / 250), eased = 1 - (1 - part) ** 3;
-    for (const k of ["width", "x", "y"]) view[k] = from[k] + (to[k] - from[k]) * eased;
+    if (part === 1) view = to;
+    else for (const k of ["width", "x", "y"]) view[k] = from[k] + (to[k] - from[k]) * eased;
     redraw();
-    if (part < 1) requestAnimationFrame(step);
+    going = part < 1 ? requestAnimationFrame(step) : 0;
   };
-  requestAnimationFrame(step);
+  going = requestAnimationFrame(step);
 };
 $("undo").onclick = () => {
   if (active !== null || !(past.length || strokes.length)) return;
   ahead.push(page());
   if (past.length) ({ id, strokes } = past.pop()); // also what was erased, and a new page
   else strokes = strokes.slice(0, -1); // from before the page was opened again
+  grow();
   redraw();
   keep();
 };
@@ -439,6 +613,7 @@ $("redo").onclick = () => {
   if (active !== null || !ahead.length) return;
   past.push(page());
   ({ id, strokes } = ahead.pop());
+  grow();
   redraw();
   keep();
 };
@@ -462,35 +637,67 @@ $("clear").onclick = () => {
   remember();
   strokes = [];
   id = crypto.randomUUID();
+  rest();
+  tall = TALL;
+  view = { width: fit, x: 0, y: 0 };
+  grow();
   redraw();
   keep();
   if (!still) canvas.animate([{ transform: "translateX(60px)", opacity: 0 }, {}], { duration: 260, easing: "cubic-bezier(.2, .8, .2, 1)" });
   say("New page. Undo brings the last one back.");
 };
+const PARTS = 10; // the computer takes no more
+/** Where to cut a long page, as the ink's top and bottom in each part. A model shrinks a tall picture until it can't be read. */
+function cuts() {
+  const all = strokes.filter((s) => s.length).map(about).sort((a, b) => a.top - b.top);
+  const gaps = [];
+  let low = all[0].bottom;
+  for (const { top, bottom } of all) {
+    if (top > low) gaps.push({ from: low, to: top });
+    low = Math.max(low, bottom);
+  }
+  const parts = [];
+  for (let top = all[0].top; ;) {
+    const end = top + TALL;
+    if (low <= end) return [...parts, [top, low]];
+    // In the widest space between two lines in the second half, where a formula is least likely to be.
+    const gap = gaps.filter((g) => g.to > top + TALL / 2 && g.from > top && g.from < end).sort((a, b) => b.to - b.from - a.to + a.from)[0];
+    // Without one, what is at the cut is in both parts.
+    const clear = gap && gap.to - gap.from > 0.008;
+    parts.push([top, clear ? gap.from : end]);
+    top = clear ? gap.to : end - 0.1;
+  }
+}
 /** Only the part with ink, so that small writing stays readable. Always dark on white and without the grid, which is easier to read. */
-function picture() {
-  const points = strokes.flat();
-  if (!points.length) return null;
-  const xs = points.map((p) => p[0]), ys = points.map((p) => p[1]), edge = 0.03;
-  const least = (all) => all.reduce((a, b) => Math.min(a, b)) - edge, most = (all) => all.reduce((a, b) => Math.max(a, b)) + edge;
-  const [left, top] = [least(xs), least(ys)], [wide, high] = [most(xs) - left, most(ys) - top];
-  const width = Math.min(1600, 1500 / Math.max(wide, high)); // of a whole page, in pixels
-  const page = document.createElement("canvas");
-  page.width = Math.ceil(wide * width);
-  page.height = Math.ceil(high * width);
-  const to = page.getContext("2d", { alpha: false });
-  to.fillStyle = LIGHT.page;
-  to.fillRect(0, 0, page.width, page.height);
-  drawAll(to, { width, x: -left * width, y: -top * width }, LIGHT.ink);
-  return new Promise((done) => page.toBlob(done, "image/png"));
+function pictures() {
+  const all = strokes.filter((s) => s.length).map(about), edge = 0.03;
+  if (!all.length) return [];
+  const left = all.reduce((a, b) => Math.min(a, b.left), Infinity) - edge, wide = all.reduce((a, b) => Math.max(a, b.right), -Infinity) + edge - left;
+  const parts = cuts();
+  if (parts.length > PARTS) return null;
+  return Promise.all(parts.map(([from, until]) => {
+    const high = until - from + 2 * edge, width = Math.min(1600, 1500 / Math.max(wide, high)); // of a whole page, in pixels
+    const page = document.createElement("canvas");
+    page.width = Math.ceil(wide * width);
+    page.height = Math.ceil(high * width);
+    const to = page.getContext("2d", { alpha: false });
+    to.fillStyle = LIGHT.page;
+    to.fillRect(0, 0, page.width, page.height);
+    drawAll(to, { width, x: -left * width, y: (edge - from) * width }, LIGHT.ink, from, until);
+    return new Promise((done) => page.toBlob(done, "image/png"));
+  }));
 }
 $("send").onclick = async () => {
-  const body = await picture();
-  if (!body) return say("The page is empty.");
+  if (active !== null) return;
+  const all = await pictures();
+  if (!all) return say("This page is too long to be read in one go. Undo or erase some of it, send it, and go on in a new one.", true);
+  if (!all.length) return say("The page is empty.");
+  // One after the other in one request, so that a page arrives whole or not at all.
+  const headers = all.length > 1 ? { "x-parts": all.map((part) => part.size).join() } : {};
   $("send").disabled = true;
   $("send").classList.add("busy");
   try {
-    const answer = await fetch(`${location.pathname}?${id}`, { method: "POST", body, signal: AbortSignal.timeout(20000) });
+    const answer = await fetch(`${location.pathname}?${id}`, { method: "POST", body: new Blob(all), headers, signal: AbortSignal.timeout(30000) });
     if (answer.ok) {
       done();
       say("Sent. Check on the computer that it was read correctly. If you change this page and send it again, it replaces the first one.");

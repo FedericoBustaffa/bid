@@ -193,12 +193,16 @@ bid-data/
     network changes, or with the app. Public addresses are refused. Where the Wi-Fi keeps
     devices apart, as universities often do, a hotspot replaces it.
   - Page: only the pen writes, one finger moves the page, two zoom, with empty space around
-    it. Touches are ignored while the pen is near. The page stays on the tablet until the next
+    it when zoomed in. It is as wide as an A4 sheet and has no end: it goes on downwards, with
+    always a screen of empty page under the writing. A tap of the pen is a dot. Touches are ignored while the pen is near. The page stays on the tablet until the next
     one. In the tablet's browser a plain canvas adds about 3 ms; faster canvases and
     predicted ink felt the same (`prototypes/ink`).
   - Board: light or dark, where the ink turns white, with a thin grey grid that can be hidden. Its
-    squares are 1 cm if the page is an A4 sheet. What is sent is always dark on white and without
+    squares are 1 cm if the page is as wide as an A4 sheet. What is sent is always dark on white and without
     the grid, which is easier to read.
+  - Long pages: models shrink a tall picture until it can't be read. So what is longer than an A4
+    sheet is cut into pictures of at most one, in the widest space between two lines, or with some
+    overlap if there is none. They are sent, read and checked together, as one page. The most is 10.
   - Eraser: a white circle, whose size can be chosen, takes away each stroke it touches. Undo
     brings it back, and Redo repeats it.
   - Phone: the same link opens the camera inside the page. It fills the screen, like a camera

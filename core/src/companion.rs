@@ -50,6 +50,8 @@ pub const DEVICE_PORT: u16 = 8444;
 /// Connections kept ready at the app, which can't ask for one.
 const READY: usize = 3;
 const LARGEST: usize = 10_000_000;
+/// The most pictures one page can be cut into. The page on the tablet knows it too.
+const PARTS: usize = 10;
 /// Without any sign of the tablet, the pairing ends.
 const IDLE: Duration = Duration::from_secs(60 * 60);
 const CONNECTIONS: usize = 16;
@@ -66,9 +68,9 @@ pub struct Network {
 pub enum News {
     /// The tablet has the page open.
     Connected,
-    /// A page, as a data address, and what was written under it. The same id again is a new
-    /// version of it.
-    Page { id: Uuid, picture: String, note: String },
+    /// A page, as data addresses, and what was written under it. A long one is cut into several
+    /// pictures, from top to bottom. The same id again is a new version of it.
+    Page { id: Uuid, pictures: Vec<String>, note: String },
     Ended { reason: String },
 }
 
@@ -360,19 +362,16 @@ async fn answer(request: Request<Incoming>, shared: &Shared) -> Result<Response<
         Method::HEAD => reply(StatusCode::OK, ""),
         Method::POST => {
             let note = request.headers().get("x-note").map(|n| note(n.as_bytes())).unwrap_or_default();
+            let sizes = request.headers().get("x-parts").map(|n| n.to_str().unwrap_or_default().to_string());
             let id = request.uri().query().and_then(|q| Uuid::parse_str(q).ok());
             let body = timeout(Duration::from_secs(30), Limited::new(request.into_body(), LARGEST).collect()).await;
             match (id, body) {
                 (Some(id), Ok(Ok(body))) => {
                     let body = body.to_bytes();
-                    let kind = match &body[..] {
-                        [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', ..] => "png",
-                        [0xff, 0xd8, 0xff, ..] => "jpeg",
-                        _ => return Ok(reply(StatusCode::BAD_REQUEST, "")),
+                    let Some(pictures) = parts(&body, sizes.as_deref()).and_then(|all| all.into_iter().map(picture).collect::<Option<Vec<_>>>()) else {
+                        return Ok(reply(StatusCode::BAD_REQUEST, ""));
                     };
-                    use base64::Engine;
-                    let picture = format!("data:image/{kind};base64,{}", base64::engine::general_purpose::STANDARD.encode(&body));
-                    (shared.tell)(News::Page { id, picture, note });
+                    (shared.tell)(News::Page { id, pictures, note });
                     reply(StatusCode::OK, "")
                 }
                 _ => reply(StatusCode::BAD_REQUEST, ""),
@@ -380,6 +379,33 @@ async fn answer(request: Request<Incoming>, shared: &Shared) -> Result<Response<
         }
         _ => reply(StatusCode::METHOD_NOT_ALLOWED, ""),
     })
+}
+
+/// The pictures in what was sent: one, or as many as there are sizes, one after the other.
+fn parts<'a>(body: &'a [u8], sizes: Option<&str>) -> Option<Vec<&'a [u8]>> {
+    let Some(sizes) = sizes else { return Some(vec![body]) };
+    let mut rest = body;
+    let mut all = Vec::new();
+    for size in sizes.split(',') {
+        let (part, after) = rest.split_at_checked(size.trim().parse().ok()?)?;
+        all.push(part);
+        rest = after;
+        if all.len() > PARTS {
+            return None;
+        }
+    }
+    rest.is_empty().then_some(all)
+}
+
+/// A picture as a data address, or None if it isn't one.
+fn picture(bytes: &[u8]) -> Option<String> {
+    use base64::Engine;
+    let kind = match bytes {
+        [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', ..] => "png",
+        [0xff, 0xd8, 0xff, ..] => "jpeg",
+        _ => return None,
+    };
+    Some(format!("data:image/{kind};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
 }
 
 /// The words sent with a picture. They come as base64, since headers can't hold every letter.
@@ -438,11 +464,21 @@ mod tests {
             assert_eq!(status(send("no".into(), PNG.to_vec()).await.unwrap()), 400);
             // It may cut the connection while the rest is still being sent.
             assert!(send(id.to_string(), vec![0; LARGEST + 1]).await.map_or(true, |r| r.status() == 400));
+            // A long page, in several pictures.
+            let long = |sizes: String, body: Vec<u8>| http.post(format!("{}?{id}", pairing.link)).header("x-parts", sizes).body(body).send();
+            let (one, two) = (PNG.to_vec(), [PNG, b"two"].concat());
+            let both = [one.clone(), two.clone()].concat();
+            assert_eq!(status(long(format!("{},{}", one.len(), two.len()), both.clone()).await.unwrap()), 200);
+            for wrong in [format!("{}", one.len()), format!("{},{}", one.len(), two.len() + 1), format!("{},{}", one.len() + 1, two.len() - 1), format!("{},0", both.len()), "x".into(), "".into()] {
+                assert_eq!(status(long(wrong.clone(), both.clone()).await.unwrap()), 400, "{wrong}");
+            }
+            assert_eq!(status(long(vec![PNG.len().to_string(); PARTS + 1].join(","), PNG.repeat(PARTS + 1)).await.unwrap()), 400);
             let news = news.lock().unwrap();
             assert_eq!(news[0], News::Connected);
-            assert!(matches!(&news[1], News::Page { id: i, picture, note } if *i == id && note.is_empty() && picture.starts_with("data:image/png;base64,iVBORw0KGgpyZXN0")));
-            assert!(matches!(&news[2], News::Page { picture, .. } if picture.starts_with("data:image/jpeg;base64,")));
-            assert_eq!(news.len(), 3);
+            assert!(matches!(&news[1], News::Page { id: i, pictures, note } if *i == id && note.is_empty() && pictures.len() == 1 && pictures[0].starts_with("data:image/png;base64,iVBORw0KGgpyZXN0")));
+            assert!(matches!(&news[2], News::Page { pictures, .. } if pictures[0].starts_with("data:image/jpeg;base64,")));
+            assert!(matches!(&news[3], News::Page { pictures, .. } if *pictures == [picture(&one).unwrap(), picture(&two).unwrap()]));
+            assert_eq!(news.len(), 4);
         });
     }
 

@@ -139,7 +139,8 @@ scan the code in one of two ways:
 - **With the browser**, on any device. It warns about the certificate, because your computer made
   it, and a firewall must let port 8443 in from that network.
 
-The tablet's board can be light or dark, with a grid of 1 cm squares on an A4 page. What you send
+The tablet's board can be light or dark, with a grid of 1 cm squares. The
+page is as wide as an A4 sheet and goes on downwards as you write. What you send
 arrives dark on white and without the grid.
 
 To dictate, add a [Deepgram](https://deepgram.com) API key in Settings, Providers, or set `DEEPGRAM_API_KEY`,

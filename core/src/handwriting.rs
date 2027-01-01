@@ -18,9 +18,13 @@ pub struct Reading {
     pub usage: Option<Usage>,
 }
 
-pub async fn read(client: &Client, key: &str, model: &str, effort: Option<&str>, picture: String) -> Result<Reading, String> {
-    let mut page = Message::new(None, Role::User, "The page:".into());
-    page.pictures.push(picture);
+pub async fn read(client: &Client, key: &str, model: &str, effort: Option<&str>, pictures: Vec<String>) -> Result<Reading, String> {
+    let about = match pictures.len() {
+        0 | 1 => "The page:".into(),
+        n => format!("The page, which is long, in {n} pictures from top to bottom:"),
+    };
+    let mut page = Message::new(None, Role::User, about);
+    page.pictures = pictures;
     let reply = client.chat(key, model, effort, RULES, &[page], None, &CancellationToken::new(), |_| {}).await;
     match reply.incomplete {
         Some(problem) => Err(problem),

@@ -6,11 +6,12 @@ import { drawMath } from "./math";
 
 export interface Usage { prompt_tokens: number; completion_tokens: number; context: number; limit: number; cost: number | null }
 interface Network { name: string; address: string }
-type News = { kind: "connected" } | { kind: "page"; id: string; picture: string; note: string } | { kind: "ended"; reason: string };
+type News = { kind: "connected" } | { kind: "page"; id: string; pictures: string[]; note: string } | { kind: "ended"; reason: string };
 
 export interface Paper {
   id: string;
-  picture: string;
+  /** One, or several from top to bottom if the page is long. */
+  pictures: string[];
   /** What was written under the photo on the phone. */
   note: string;
   text: string;
@@ -106,9 +107,10 @@ export function drawPairing(chat: Desk) {
 /** Opens a page in large, with its text and how it looks side by side. */
 function review(chat: Desk, paper: Paper) {
   reviewed = { chat, paper };
-  const image = $("reading-picture").querySelector("img")!;
-  image.src = paper.picture;
-  image.toggleAttribute("data-large", false);
+  const picture = $("reading-picture");
+  picture.replaceChildren(...sheets(paper.pictures));
+  picture.toggleAttribute("data-large", false);
+  picture.scrollTop = 0;
   if (!large.open) {
     large.showModal();
     // It grows out of the card, which is what was pressed.
@@ -133,8 +135,8 @@ function startReview() {
     const part = text.scrollTop / Math.max(1, text.scrollHeight - text.clientHeight);
     output.scrollTop = part * (output.scrollHeight - output.clientHeight);
   };
-  const image = $("reading-picture").querySelector("img")!;
-  image.onclick = () => image.toggleAttribute("data-large");
+  const picture = $("reading-picture");
+  picture.onclick = () => picture.toggleAttribute("data-large");
   $("reading-again").onclick = () => { if (reviewed) read(reviewed.chat, reviewed.paper); };
   $("reading-close").onclick = () => large.close();
   large.addEventListener("close", () => { reviewed = null; });
@@ -143,11 +145,18 @@ function startReview() {
 /** What a page adds to the message. */
 export const words = (page: Paper) => [page.note.trim(), page.text.trim()].filter(Boolean).join("\n\n");
 
-function paper(chat: Desk, id: string, picture: string, note: string): Paper {
-  const node = element("section", "paper");
+/** The pictures of a page, to put under each other. */
+const sheets = (pictures: string[]) => pictures.map((picture, i) => {
   const image = document.createElement("img");
   image.src = picture;
-  image.alt = "Your handwritten page";
+  image.alt = `Your handwritten page${pictures.length > 1 ? `, part ${i + 1} of ${pictures.length}` : ""}`;
+  return image;
+});
+
+function paper(chat: Desk, id: string, pictures: string[], note: string): Paper {
+  const node = element("section", "paper");
+  const image = element("div", "sheets");
+  image.append(...sheets(pictures));
   image.title = "Click to enlarge";
   image.onclick = () => image.toggleAttribute("data-large");
   const field = document.createElement("textarea");
@@ -186,7 +195,7 @@ function paper(chat: Desk, id: string, picture: string, note: string): Paper {
     if (reviewed?.paper === made) $("reading-output").replaceChildren(...shown.cloneNode(true).childNodes);
   };
   const made: Paper = {
-    id, picture, note, text: "", usage: null, reading: false, error: null, node,
+    id, pictures, note, text: "", usage: null, reading: false, error: null, node,
     update() {
       if (field.value !== made.text) field.value = made.text;
       field.disabled = again.disabled = made.reading;
@@ -220,7 +229,7 @@ async function read(chat: Desk, paper: Paper) {
   paper.update();
   if ("problem" in reader) return;
   try {
-    const { text, usage } = await invoke<{ text: string; usage: Usage | null }>("read_handwriting", { choice: reader.choice, picture: paper.picture });
+    const { text, usage } = await invoke<{ text: string; usage: Usage | null }>("read_handwriting", { choice: reader.choice, pictures: paper.pictures });
     paper.text = text;
     // Reading again is paid again.
     if (usage) paper.usage = !paper.usage ? usage : {
@@ -238,10 +247,10 @@ async function read(chat: Desk, paper: Paper) {
   host.settled(chat);
 }
 
-function receive(id: string, picture: string, note: string) {
+function receive(id: string, pictures: string[], note: string) {
   if (!paired) return;
   const chat = paired;
-  const made = paper(chat, id, picture, note);
+  const made = paper(chat, id, pictures, note);
   // The same page again, corrected on the tablet, takes the place of the first one.
   const old = chat.papers.findIndex((p) => p.id === id);
   if (old >= 0) {
@@ -347,7 +356,7 @@ export async function startHandwriting<C extends Desk>(window: Window<C>) {
   });
   dialog.onclick = (event) => { if (event.target === dialog) dialog.close(); };
   await listen<News>("companion", ({ payload }) => {
-    if (payload.kind === "page") return receive(payload.id, payload.picture, payload.note);
+    if (payload.kind === "page") return receive(payload.id, payload.pictures, payload.note);
     if (payload.kind === "ended") return end(payload.reason);
     if (!paired) return; // given up meanwhile
     connected = true;
