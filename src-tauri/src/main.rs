@@ -1473,9 +1473,10 @@ mod tests {
         put_folder(&mut all, "/a".into(), Some(Path::new("/a"))).unwrap();
         put_folder(&mut all, "/c".into(), Some(Path::new("/a"))).unwrap();
         assert_eq!(all, [PathBuf::from("/c"), PathBuf::from("/b")]);
-        let home = Some(Path::new("/home/me"));
-        assert!(holds_everything(Path::new("/"), home) && holds_everything(Path::new("/home"), home) && holds_everything(Path::new("/home/me"), home));
-        assert!(!holds_everything(Path::new("/home/me/papers"), home));
+        // Not /home, which on macOS is a link to another place.
+        let home = Some(Path::new("/nowhere/me"));
+        assert!(holds_everything(Path::new("/"), home) && holds_everything(Path::new("/nowhere"), home) && holds_everything(Path::new("/nowhere/me"), home));
+        assert!(!holds_everything(Path::new("/nowhere/me/papers"), home));
     }
 
     #[test]
