@@ -187,7 +187,7 @@ cargo test                      # tests
 cargo test -p bid -- --ignored  # keyring test, needs a desktop session
 ```
 
-- `core/`: math and Markdown, sessions, lessons, learner memory, exams, code runner, visuals, PDFs, notes, model providers, handwriting from a tablet or phone, sync. No window needed.
+- `core/`: math and Markdown, sessions, lessons, learner memory, exams, code runner, visuals, PDFs, notes, model providers, handwriting from a tablet or phone, sync, and what the window shows of them. No window needed.
 - `src-tauri/`: the desktop app around it.
 - `ui/`: the interface.
 

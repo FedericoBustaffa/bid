@@ -253,6 +253,9 @@ bid-data/
 
 - Rust for the core: providers, memory, sync, code execution.
 - A desktop app built with Tauri (agreed), with a small web frontend inside.
+- Long chats stay light (built): a message is drawn once and kept, replies out of view are measured
+  and then skipped by the browser, and an arriving reply changes only where it differs. Nothing
+  done at each key or each update may lay out the whole chat.
 - The companion as a web page first; native only if a prototype lags.
 
 ## 8. Build order (proposed)

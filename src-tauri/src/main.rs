@@ -5,11 +5,11 @@ mod microphone;
 use bid_core::{
     antigravity, claude_code,
     chatgpt::{self, Access, Account},
-    coding::{self, Exercise, Report, Workshop},
+    coding::{self, Report, Workshop},
     abilities::{self, Ready, Ways},
     companion::{self, Network, News, Pairing},
     config::{self, Defaults, Place, Roles, Settings},
-    exam::{Exam, Examiner, Progress},
+    exam::{Exam, Examiner},
     export,
     finder,
     handwriting::{self, Reading as Handwriting},
@@ -22,15 +22,16 @@ use bid_core::{
     notes::{self, Vault},
     provider::{read_arguments, Client, Model, Provider, ToolResult, Tools},
     render::{is_safe_url, render, Mode},
-    session::{self, Hit, Message, Recorded, Role, Store, Summary, Usage},
+    session::{self, Hit, Message, Role, Store, Summary, Usage},
     sync::Sync,
+    view::{self, named, present, show, show_job, starts, ConceptStart, LessonMap, Shown, ShownJob, PREPARING},
     visual::{self, Easel, Trial, Visual},
     voice,
 };
 use microphone::Recording;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeSet, HashMap},
     fmt::Display,
     path::{Path, PathBuf},
     sync::{mpsc, Mutex},
@@ -113,86 +114,6 @@ struct SyncState {
 }
 
 #[derive(Clone, Serialize)]
-struct Shown {
-    id: Uuid,
-    role: Role,
-    html: String,
-    /// As written, to copy or edit.
-    source: String,
-    editable: bool,
-    provider: Option<Provider>,
-    model: Option<String>,
-    effort: Option<String>,
-    usage: Option<Usage>,
-    incomplete: Option<String>,
-    lesson: Option<String>,
-    note: Option<String>,
-    files: Vec<String>,
-    exam: Option<Progress>,
-    /// The exercise to work on, only on the last message.
-    exercise: Option<coding::Shown>,
-    visuals: Vec<Visual>,
-    records: Vec<ShownRecord>,
-    plan: Option<ShownPlan>,
-    pages: Vec<PageRef>,
-    roles: Option<Roles>,
-    jobs: Vec<ShownJob>,
-}
-
-/// What the helper did for a reply.
-#[derive(Clone, Serialize)]
-struct ShownJob {
-    kind: Kind,
-    title: String,
-    /// What it reported, empty when it isn't for the student.
-    html: String,
-    failed: bool,
-    provider: Provider,
-    model: String,
-    usage: Option<Usage>,
-    sight: Option<Usage>,
-    seconds: u64,
-    pages: Vec<PageRef>,
-    files: Vec<String>,
-}
-
-/// During an exam the student learns only that something is being prepared.
-fn show_job(job: &Job, secret: bool) -> ShownJob {
-    let open = !secret && (job.failed || job.kind == Kind::Research);
-    ShownJob {
-        kind: job.kind,
-        title: if secret { PREPARING.into() } else { job.title.clone() },
-        html: if open { render(&job.report, Mode::Complete) } else { String::new() },
-        failed: job.failed,
-        provider: job.by.provider,
-        model: job.by.model.clone(),
-        usage: job.usage.clone(),
-        sight: job.sight.clone(),
-        seconds: job.seconds,
-        pages: if secret { Vec::new() } else { job.pages.clone() },
-        files: if secret { Vec::new() } else { job.files.clone() },
-    }
-}
-
-const PREPARING: &str = "The exam";
-
-/// The graph of a lesson's topic, under the reply that proposes it or opens it.
-#[derive(Clone, Serialize)]
-struct ShownPlan {
-    topic: Topic,
-    current: Option<String>,
-    proposed: bool,
-}
-
-/// Something the reply added to the learner memory.
-#[derive(Clone, Serialize)]
-struct ShownRecord {
-    html: String,
-    entries: Vec<Uuid>,
-    undone: bool,
-}
-
-#[derive(Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 enum Update {
     Started { session: Uuid, messages: Vec<Shown> },
@@ -209,75 +130,6 @@ enum Update {
 struct Outcome {
     messages: Vec<Shown>,
     error: Option<String>,
-}
-
-fn show(app: &App, messages: &[Message]) -> Result<Vec<Shown>, String> {
-    let entries = match messages.iter().any(|m| !m.records.is_empty() || m.lesson.is_some()) {
-        true => app.events.load().map_err(text)?,
-        false => Vec::new(),
-    };
-    let undone = learner::retracted(&entries);
-    let mut plans = plans(messages, &entries);
-    let last = messages.last();
-    let exercise = session::open_exercise(messages);
-    // During an exam, what is recorded would say how it is going.
-    let secret = last.and_then(|m| m.exam.as_ref()).is_some_and(|e| !e.finished);
-    let record = |r: &Recorded| ShownRecord {
-        html: inline(&r.label),
-        entries: r.entries.clone(),
-        undone: r.entries.iter().all(|e| undone.contains(e)),
-    };
-    Ok(messages
-        .iter()
-        .map(|m| Shown {
-            id: m.id,
-            role: m.role,
-            source: m.text.clone(),
-            editable: m.editable(),
-            html: render(&m.text, if m.role == Role::User { Mode::Typed } else { Mode::Complete }),
-            provider: m.written_with().map(|(provider, _)| provider),
-            model: m.model.clone(),
-            effort: m.effort.clone(),
-            usage: m.usage.clone(),
-            incomplete: m.incomplete.clone(),
-            lesson: m.lesson.clone(),
-            note: m.note.clone(),
-            files: m.files.clone(),
-            exam: m.exam.as_ref().map(Exam::progress),
-            exercise: exercise.as_ref().filter(|_| last.is_some_and(|l| l.id == m.id)).map(Exercise::shown),
-            visuals: m.visuals.clone(),
-            records: if secret { Vec::new() } else { m.records.iter().map(record).collect() },
-            plan: plans.remove(&m.id),
-            pages: m.pages.clone(),
-            roles: m.roles.clone(),
-            jobs: m.jobs.iter().map(|j| show_job(j, secret)).collect(),
-        })
-        .collect())
-}
-
-/// The graphs to show in a lesson: every plan proposed, or else the topic when it is opened.
-fn plans(messages: &[Message], entries: &[Entry]) -> HashMap<Uuid, ShownPlan> {
-    let mut out = HashMap::new();
-    for m in messages.iter().filter(|m| m.role == Role::Assistant) {
-        let Some(id) = &m.lesson else { continue };
-        let (topic, proposed) = match &m.plan {
-            Some(plan) => (Lesson::new(m.id, id.clone(), None, entries.to_vec()).preview(plan).ok(), true),
-            None if out.is_empty() && !id.is_empty() => (learner::state(entries, learner::now()).into_iter().find(|t| t.id == *id), false),
-            None => continue,
-        };
-        let Some(mut topic) = topic else { continue };
-        let current = lesson::current(&topic, m.concept.as_deref()).filter(|_| !proposed).map(|c| c.id.clone());
-        topic.concepts.iter_mut().for_each(|c| c.history.clear());
-        (topic.misconceptions, topic.questions, topic.review) = Default::default();
-        present(&mut topic);
-        out.insert(m.id, ShownPlan { topic, current, proposed });
-    }
-    out
-}
-
-/// Rendered without the paragraph around it.
-fn inline(s: &str) -> String {
-    render(s, Mode::Complete).trim().trim_start_matches("<p>").trim_end_matches("</p>").into()
 }
 
 fn text(e: impl Display) -> String {
@@ -674,7 +526,7 @@ async fn fonts() -> Result<Fonts, String> {
 
 #[tauri::command]
 async fn open_session(app: State<'_, App>, session: Uuid) -> Result<Vec<Shown>, String> {
-    show(&app, &app.store.load(session).map_err(text)?)
+    show(&app.events, &app.store.load(session).map_err(text)?).map_err(text)
 }
 
 #[tauri::command]
@@ -793,92 +645,18 @@ async fn knowledge(app: State<'_, App>, at: u64) -> Result<Knowledge, String> {
     Ok(Knowledge { topics, first: entries.first().map(|e| e.time) })
 }
 
-#[derive(Serialize)]
-struct LessonMap {
-    topic: Topic,
-    /// The id of the concept being taught.
-    current: Option<String>,
-    /// Where each concept was started, by its id.
-    starts: HashMap<String, ConceptStart>,
-}
-
-/// A reply in a chat.
-#[derive(Clone, Serialize)]
-struct ConceptStart {
-    session: Uuid,
-    message: Uuid,
-}
-
-/// Where the concepts were started: in the chat that is open, if they were there, or else in the
-/// first lesson that has something on them.
-fn starts(app: &App, topic: &Topic, entries: &[Entry], open: Option<Uuid>) -> HashMap<String, ConceptStart> {
-    let gone = learner::retracted(entries);
-    let mut about: HashMap<&str, HashSet<Uuid>> = HashMap::new();
-    for entry in entries.iter().filter(|e| !gone.contains(&e.id)) {
-        if let Event::Answered { concept, .. } | Event::Assessed { concept, .. } = &entry.event {
-            about.entry(concept).or_default().insert(entry.id);
-        }
-    }
-    let mut lessons: Vec<(u64, Uuid)> = topic.concepts.iter().flat_map(|c| &c.history).filter_map(|m| Some((m.time, m.session?))).collect();
-    lessons.sort();
-    let mut chats: Vec<(Uuid, Vec<Message>)> = Vec::new();
-    for session in open.into_iter().chain(lessons.into_iter().map(|(_, session)| session)) {
-        if chats.iter().any(|(known, _)| *known == session) {
-            continue;
-        }
-        // One that was deleted has no messages. Exams test, they don't teach.
-        let messages = app.store.load(session).unwrap_or_default();
-        let exam = messages.last().is_some_and(|m| m.exam.is_some());
-        chats.push((session, if exam { Vec::new() } else { messages }));
-    }
-    let find = |id: &str| chats.iter().find_map(|(session, messages)| {
-        let message = session::started(messages, id, |entry| about.get(id).is_some_and(|all| all.contains(entry)))?;
-        Some(ConceptStart { session: *session, message })
-    });
-    topic.concepts.iter().filter_map(|c| Some((c.id.clone(), find(&c.id)?))).collect()
-}
-
 /// Where a topic's concepts were started, for Knowledge.
 #[tauri::command]
 async fn concept_starts(app: State<'_, App>, topic: String) -> Result<HashMap<String, ConceptStart>, String> {
     let entries = app.events.load().map_err(text)?;
     let topics = learner::state(&entries, learner::now());
-    Ok(topics.iter().find(|t| t.id == topic).map(|t| starts(&app, t, &entries, None)).unwrap_or_default())
+    Ok(topics.iter().find(|t| t.id == topic).map(|t| starts(&app.store, t, &entries, None)).unwrap_or_default())
 }
 
 /// The map of a lesson's topic, once it has one.
 #[tauri::command]
 async fn lesson_map(app: State<'_, App>, session: Uuid) -> Result<Option<LessonMap>, String> {
-    let messages = app.store.load(session).map_err(text)?;
-    let Some(last) = messages.last() else { return Ok(None) };
-    let entries = app.events.load().map_err(text)?;
-    let topics = learner::state(&entries, learner::now());
-    let Some(mut topic) = topics.into_iter().find(|t| Some(&t.id) == last.lesson.as_ref()) else { return Ok(None) };
-    let current = lesson::current(&topic, named(&messages).as_deref()).map(|c| c.id.clone());
-    let starts = starts(&app, &topic, &entries, Some(session));
-    present(&mut topic);
-    Ok(Some(LessonMap { topic, current, starts }))
-}
-
-/// The concept the tutor's last reply was on.
-fn named(messages: &[Message]) -> Option<String> {
-    messages.iter().rev().find(|m| m.role == Role::Assistant)?.concept.clone()
-}
-
-/// Turns a topic's text into HTML.
-fn present(topic: &mut Topic) {
-    let html = |s: &mut String| *s = render(s, Mode::Complete);
-    let short = |s: &mut String| *s = inline(s);
-    topic.sheets.clear();
-    short(&mut topic.goal);
-    topic.review.iter_mut().for_each(short);
-    topic.misconceptions.iter_mut().for_each(|m| short(&mut m.text));
-    topic.questions.iter_mut().for_each(|q| html(&mut q.text));
-    for concept in &mut topic.concepts {
-        short(&mut concept.name);
-        short(&mut concept.sources);
-        concept.history.iter_mut().for_each(|h| html(&mut h.text));
-    }
+    view::lesson_map(&app.store, &app.events, session).map_err(text)
 }
 
 #[derive(Serialize)]
@@ -1398,7 +1176,7 @@ async fn reply(
     }
     now_known.retain(|part| !part.is_empty());
     history.last_mut().expect("checked above").context = now_known.join("\n\n");
-    let _ = updates.send(Update::Started { session, messages: show(app, &history)? });
+    let _ = updates.send(Update::Started { session, messages: show(&app.events, &history).map_err(text)? });
 
     let mut drawn: Option<Instant> = None;
     let has_tools = !tools.is_empty();
@@ -1448,7 +1226,7 @@ async fn reply(
         // What the helper did was paid for, and may be useful. An exam instead must ask again
         // what the student hasn't seen.
         if jobs.is_empty() || examiner.is_some() {
-            return Ok(Outcome { messages: show(app, &history)?, error: reply.incomplete });
+            return Ok(Outcome { messages: show(&app.events, &history).map_err(text)?, error: reply.incomplete });
         }
         said = "*(No reply yet, only the helper's work.)*".into();
     }
@@ -1484,7 +1262,7 @@ async fn reply(
         app.events.append(lesson.added(), learner::now()).map_err(|e| format!("The learner memory could not be saved: {e}"))?;
     }
     history.push(message);
-    Ok(Outcome { messages: show(app, &history)?, error: None })
+    Ok(Outcome { messages: show(&app.events, &history).map_err(text)?, error: None })
 }
 
 /// Where the helper does its jobs for one reply, with the student told all along.
@@ -1693,20 +1471,6 @@ mod tests {
         let home = Some(Path::new("/home/me"));
         assert!(holds_everything(Path::new("/"), home) && holds_everything(Path::new("/home"), home) && holds_everything(Path::new("/home/me"), home));
         assert!(!holds_everything(Path::new("/home/me/papers"), home));
-    }
-
-    #[test]
-    fn an_exam_does_not_say_what_the_helper_did() {
-        let by = Settings { provider: Provider::OpenRouter, model: "m".into(), effort: None };
-        let page = PageRef { file: "a.pdf".into(), page: 1 };
-        let mut job = Job { kind: Kind::Research, title: "The ANSWER".into(), report: "ANSWER".into(), failed: false, by, usage: None, sight: None, seconds: 1, pages: vec![page], files: vec!["ANSWER.md".into()] };
-        let shown = |job: &Job, secret| serde_json::to_string(&show_job(job, secret)).unwrap();
-        assert!(shown(&job, false).contains("ANSWER") && !shown(&job, true).contains("ANSWER") && !shown(&job, true).contains("a.pdf"));
-        // What a visual's maker says isn't for the student, unless it is why there is none.
-        job.kind = Kind::Visual;
-        assert!(show_job(&job, false).html.is_empty());
-        job.failed = true;
-        assert!(show_job(&job, false).html.contains("ANSWER") && !shown(&job, true).contains("ANSWER"));
     }
 
     #[test]

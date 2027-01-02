@@ -21,6 +21,7 @@ pub mod render;
 pub mod sandbox;
 pub mod session;
 pub mod sync;
+pub mod view;
 pub mod visual;
 pub mod voice;
 pub mod companion;
