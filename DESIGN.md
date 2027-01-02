@@ -185,12 +185,12 @@ bid-data/
 - **Lesson map** (built): an overlay on the blurred chat, with the current concept highlighted and
   those still to come dimmed. Maps in a chat leave out what a plan only assumes; the one in Knowledge has everything. A click on a concept shows its links, and a second one goes to the reply
   where it was started. It doesn't lead to Knowledge, while Knowledge leads to the chats.
-- **Handwriting** (built): **Handwriting** in a chat shows a QR code.
+- **Handwriting** (built): **Handwriting**, the pen next to the message box, shows a QR code.
   The tablet or phone that scans it can send pages to that chat.
   - Devices (agreed): an Android tablet with its pen, an Android phone.
-  - Reading: a page is transcribed by the chat's vision model, mistakes included. The student fixes
-    what was misread, next to the picture, and then sends it. Edit opens the page in large, with
-    the LaTeX and its output side by side. The tutor gets the text and,
+  - Reading: a page is transcribed by the chat's vision model, mistakes included. The chat shows
+    a spinner, then only the text as it will look. Edit opens the page in large, with the picture,
+    the LaTeX and its output, to fix what was misread. The tutor gets the text and,
     with that message only, the picture. Only the text is saved and synced.
   - Network (agreed): only devices on the same private network, never through the internet.
     The app listens on one address, port 8443, only while the code is shown or paired, with a new secret link each

@@ -3,6 +3,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { drawMath } from "./math";
+import { describe } from "./shortcuts";
 
 export interface Usage { prompt_tokens: number; completion_tokens: number; context: number; limit: number; cost: number | null }
 interface Network { name: string; address: string }
@@ -100,7 +101,10 @@ export function drawPairing(chat: Desk) {
   const open = $("pair-open");
   const here = connected && paired === chat;
   const waiting = connected && paired !== chat && paired!.papers.length > 0;
-  open.textContent = waiting ? "Page waiting" : here ? "Paired" : "Handwriting";
+  describe(open, waiting ? `Handwriting: a page is waiting in “${host.title(paired!)}”`
+    : here ? "Handwriting: paired, what you send from your device appears here"
+    : "Handwriting: write on a tablet, or photograph paper with a phone");
+  open.toggleAttribute("data-waiting", waiting);
   open.toggleAttribute("data-on", waiting || here);
 }
 
@@ -155,22 +159,16 @@ const sheets = (pictures: string[]) => pictures.map((picture, i) => {
 
 function paper(chat: Desk, id: string, pictures: string[], note: string): Paper {
   const node = element("section", "paper");
-  const image = element("div", "sheets");
-  image.append(...sheets(pictures));
-  image.title = "Click to enlarge";
-  image.onclick = () => image.toggleAttribute("data-large");
-  const field = document.createElement("textarea");
-  field.spellcheck = false;
-  field.setAttribute("aria-label", "What was read. Correct it before sending");
+  const working = element("p", "reading", "Reading your handwriting…");
+  working.setAttribute("role", "status");
+  // Only how it looks: the LaTeX and the picture are in Edit.
   const shown = element("div", "body");
   const state = element("p", "hint");
   const again = button("Read again", () => read(chat, made));
-  const side = element("div", "paper-text");
   const row = element("div", "row");
   const enlarge = button("Edit", () => review(chat, made));
-  enlarge.className = "primary";
-  enlarge.title = "Open it in large, with the LaTeX and the output side by side";
-  row.append(state, enlarge, again, button("Remove", () => {
+  enlarge.title = "Correct what was misread, next to your handwriting";
+  row.append(state, again, enlarge, button("Remove", () => {
     chat.papers = chat.papers.filter((p) => p !== made);
     drawPapers(host.current());
     drawPairing(host.current());
@@ -180,10 +178,9 @@ function paper(chat: Desk, id: string, pictures: string[], note: string): Paper 
     line.value = note;
     line.setAttribute("aria-label", "Your message with this page");
     line.oninput = () => { made.note = line.value; };
-    side.append(line);
+    node.append(line);
   }
-  side.append(shown, field, row);
-  node.append(image, side);
+  node.append(working, shown, row);
 
   let turn = 0;
   const preview = async () => {
@@ -194,31 +191,42 @@ function paper(chat: Desk, id: string, pictures: string[], note: string): Paper 
     drawMath(shown);
     if (reviewed?.paper === made) $("reading-output").replaceChildren(...shown.cloneNode(true).childNodes);
   };
+  /** One thing at a time: that it is being read, the text, or what went wrong. */
+  const look = () => {
+    const empty = !made.text.trim();
+    working.hidden = !made.reading;
+    shown.hidden = made.reading || empty;
+    enlarge.hidden = made.reading;
+    again.hidden = made.reading || !(made.error || empty);
+    state.textContent = made.reading ? "" : made.error ?? (empty ? "No text was found on this page." : "");
+    state.toggleAttribute("data-error", !!made.error);
+  };
   const made: Paper = {
     id, pictures, note, text: "", usage: null, reading: false, error: null, node,
     update() {
-      if (field.value !== made.text) field.value = made.text;
-      field.disabled = again.disabled = made.reading;
-      state.textContent = made.reading ? "Reading…" : made.error ?? "Fix what was misread, but leave your own mistakes: the tutor needs to see them.";
-      state.toggleAttribute("data-error", !!made.error);
       if (reviewed?.paper === made) {
         const text = $<HTMLTextAreaElement>("reading-text");
         if (text.value !== made.text) text.value = made.text;
         text.disabled = $<HTMLButtonElement>("reading-again").disabled = made.reading;
-        $("reading-state").textContent = state.textContent;
+        $("reading-state").textContent = made.reading ? "Reading your handwriting…" : made.error ?? "Fix what was misread, but leave your own mistakes: the tutor needs to see them.";
+        $("reading-state").classList.toggle("reading", made.reading);
         $("reading-state").toggleAttribute("data-error", !!made.error);
       }
-      preview();
+      // The text takes the place of the spinner once it is drawn.
+      if (made.reading) look();
+      preview().finally(() => {
+        look();
+        if (!made.reading) node.scrollIntoView({ block: "nearest" });
+      });
     },
     type(text) {
       made.text = text;
-      if (field.value !== text) field.value = text;
+      look();
       clearTimeout(wait);
       wait = window.setTimeout(preview, 150);
     },
   };
   let wait = 0;
-  field.oninput = () => made.type(field.value);
   return made;
 }
 

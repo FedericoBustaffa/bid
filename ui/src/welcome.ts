@@ -22,7 +22,7 @@ const welcomes: Record<Session, Welcome> = {
     icon: '<path d="M12 7c-2-1.7-5-2-8-2v13c3 0 6 .3 8 2 2-1.7 5-2 8-2V5c-3 0-6 .3-8 2zM12 7v13" />',
     points: [
       ["Say what and why", "you want to learn, and if an overview is enough."],
-      ["Link course files", "with Files, or let the tutor look for them."],
+      ["Link course files", "with the page icon, or let the tutor look for them."],
       ["Agree on a plan", "drawn as a graph. You can ask for changes."],
       ["Learn in small pieces", "with questions, exercises and visuals. Map shows where you are."],
     ],

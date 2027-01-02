@@ -140,14 +140,17 @@ function conceptDetail(topic: Topic, concept: Concept): HTMLElement[] {
   status.dataset.status = concept.status;
   const out = [html("h2", concept.name), status];
   if (concept.checked) out.push(make("p", "hint", `Last checked ${date(concept.checked)}`));
+  const actions = make("div", "actions");
+  out.push(actions);
   if (concept.sheet) {
     const button = make("button", "", "Read the theory sheet");
     button.onclick = () => openSheet(topic.id, concept.sheet!);
-    out.push(button);
+    actions.append(button);
   }
-  const start = make("button", "", "Go to where it started");
+  const start = make("button", "", "See in chat");
+  start.title = "Go to the reply where it started";
   start.hidden = true;
-  out.push(start);
+  actions.append(start);
   invoke<Record<string, Start>>("concept_starts", { topic: topic.id }).then((starts) => {
     const at = starts[concept.id];
     if (!at) return;

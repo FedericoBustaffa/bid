@@ -131,7 +131,7 @@ Coding exercises need:
 Everything else works without them. Sync needs git, and a repository that git can open without
 asking for a password.
 
-To write by hand, press Handwriting in a chat, with the tablet or phone on the same network, and
+To write by hand, press Handwriting (the pen) in a chat, with the tablet or phone on the same network, and
 scan the code in one of two ways:
 
 - **With the Android app**, from the [latest release](https://github.com/FedericoBustaffa/bid/releases/latest).

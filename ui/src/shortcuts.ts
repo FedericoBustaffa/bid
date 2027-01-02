@@ -87,6 +87,13 @@ function name() {
   }
 }
 
+/** Changes what a button says it does when the pointer rests on it. */
+export function describe(node: HTMLElement, title: string) {
+  if (node.dataset.title === title) return;
+  node.dataset.title = title;
+  name();
+}
+
 let waiting: ActionId | null = null;
 let said = "";
 

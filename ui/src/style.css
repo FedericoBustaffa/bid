@@ -47,7 +47,7 @@ button:hover { background: var(--hover); }
 @keyframes breathe { from { opacity: .35; } }
 #live { animation: rise .3s ease-out; }
 @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
-@media (prefers-reduced-motion: reduce) { .arriving, .waiting, .waiting::before, #live, .paper, #pair-joined, #working, #working::before, #sessions li[data-busy] .open::before { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .arriving, .waiting, .waiting::before, #live, .paper, #pair-joined, .reading::before, #working, #working::before, #sessions li[data-busy] .open::before { animation: none; } }
 input, textarea { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; }
 ::selection { background: color-mix(in srgb, var(--accent) 35%, transparent); }
 * { scrollbar-width: thin; scrollbar-color: var(--hover) transparent; }
@@ -128,13 +128,13 @@ header .dropdown { border: 1px solid var(--line); background: var(--surface); }
 /* Buttons among the messages are part of the interface. */
 :where(#messages, #papers, #sheet-body) button { font-family: var(--ui-font), system-ui, sans-serif; font-size: .875rem; }
 /* The message box and the figures: a panel of its own, set apart from the chat by its tone. */
-#dock { flex: none; padding-top: 10px; background: var(--surface); border-top: 1px solid var(--line); }
+/* As wide as the window allows, unlike the messages, whose lines would be too long to read. */
+#dock { --column: 100%; flex: none; padding-top: 10px; background: var(--surface); border-top: 1px solid var(--line); }
 #dock :is(#input, #voice-bar, #working, .paper) { background: var(--bg); }
 #error { max-width: calc(var(--column) - 40px); width: calc(100% - 40px); margin: 0 auto 8px; color: var(--bad); }
 #composer { max-width: var(--column); width: 100%; margin: 0 auto; padding: 0 20px 10px; display: flex; gap: 8px; align-items: flex-end; }
 #input::placeholder { white-space: nowrap; }
 #composer > button { min-height: calc(var(--chat-size) * 1.6 + 20px); }
-#link-files { padding: 8px 14px; }
 /* The helper at work: always in view, above the message box. */
 #working { max-width: calc(var(--column) - 40px); width: calc(100% - 40px); margin: 0 auto 8px; padding: 8px 14px 8px 40px; position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; background: var(--surface); border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 8px; font-size: .875rem; animation: rise .2s ease-out; }
 #working[hidden] { display: none; }
@@ -175,8 +175,8 @@ p.job::before { content: "✓"; }
 #context-ring { display: inline-block; width: 13px; height: 13px; border-radius: 50%; vertical-align: -2px; margin-right: 2px; --fill: var(--accent); background: conic-gradient(var(--fill) var(--share, 0%), var(--selected) 0); -webkit-mask: radial-gradient(closest-side, transparent 55%, #000 58%); mask: radial-gradient(closest-side, transparent 55%, #000 58%); }
 #context-ring[data-full] { --fill: var(--bad); }
 #keys + h2 { margin-top: 28px; }
-#voice { padding: 0 12px; display: grid; place-items: center; }
-#voice svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+:is(#pair-open, #link-files, #voice) { flex: none; padding: 0 12px; display: grid; place-items: center; }
+:is(#pair-open, #link-files, #voice) svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 /* While recording there is only that. */
 #composer[data-voice] > :not(#voice-bar) { display: none; }
 #voice-bar { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 4px; min-height: calc(var(--chat-size) * 1.6 + 20px); background: var(--surface); border: 1px solid var(--line); border-radius: 10px; animation: rise .2s ease-out; }
@@ -191,19 +191,16 @@ p.job::before { content: "✓"; }
 #voice-bar[data-state="failed"] #voice-words { color: var(--bad); }
 #voice-bar[data-state="reading"] #voice-words { animation: breathe .8s ease-in-out infinite alternate; }
 #pair-open[data-on] { background: var(--selected); color: var(--accent); }
+/* A page came to another chat. */
+#pair-open[data-waiting] { position: relative; }
+#pair-open[data-waiting]::after { content: ""; position: absolute; top: 7px; right: 7px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
 #papers { max-width: var(--column); width: 100%; max-height: 50vh; overflow-y: auto; margin: 0 auto; padding: 0 20px; }
-.paper { animation: rise .3s ease-out; display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 12px; border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin-bottom: 8px; font-size: .875em; }
-.sheets { max-height: 30vh; overflow-y: auto; background: #fff; border-radius: 6px; cursor: zoom-in; }
-.sheets img { display: block; width: 100%; max-height: 30vh; object-fit: contain; object-position: top; }
-/* A long page is in several pictures, and scrolls. */
-.sheets img:not(:only-child) { max-height: none; }
-.paper:has(.sheets[data-large]) { grid-template-columns: minmax(0, 1fr); }
-.sheets[data-large] { max-height: none; cursor: zoom-out; }
-.sheets[data-large] img { max-height: none; }
-.paper-text { min-width: 0; display: flex; flex-direction: column; gap: 8px; }
-.paper .body { overflow-x: auto; }
-.paper-text > input { width: 100%; }
-.paper textarea { font: .8125rem/1.5 var(--mono), monospace; min-height: 5.5em; resize: vertical; }
+.paper { animation: rise .3s ease-out; display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin-bottom: 8px; }
+/* While a page is being read. */
+.reading { display: flex; align-items: center; gap: .8em; }
+.reading::before { content: ""; flex: none; width: 1.4em; height: 1.4em; border: 3px solid var(--selected); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
+.paper .reading { margin: 0; padding: 10px 2px; }
+.paper .body { overflow: auto hidden; padding-bottom: 4px; }
 .paper .row { margin: 0; align-items: center; }
 .paper .row .hint { flex: 1; margin: 0; }
 .paper .row button { white-space: nowrap; }
@@ -257,7 +254,7 @@ p.job::before { content: "✓"; }
 #linked:not(:empty) { padding-bottom: 8px; }
 #linked li { display: flex; align-items: center; background: var(--side); border: 1px solid var(--line); border-radius: 6px; padding-left: 8px; }
 #linked button { border: 0; padding: 1px 8px; }
-#input { flex: 1; resize: none; height: calc(var(--chat-size) * 1.6 + 20px); max-height: 40vh; border-radius: 10px; padding: 9px 14px; }
+#input { flex: 1; min-width: 0; resize: none; height: calc(var(--chat-size) * 1.6 + 20px); max-height: 40vh; border-radius: 10px; padding: 9px 14px; }
 #send { padding: 0 12px; display: grid; place-items: center; }
 #send svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
 #send svg > * { transform-origin: center; transition: transform .2s ease-out, opacity .15s; }
@@ -500,6 +497,9 @@ p.status { border: 0; }
 #detail details { margin-top: 18px; }
 #detail summary { font-weight: 600; cursor: pointer; }
 #detail .row { justify-content: flex-start; flex-wrap: wrap; margin-top: 6px; }
+/* One under the other, so that they are told apart. */
+#detail .actions { display: flex; flex-direction: column; gap: 10px; margin: 14px 0; }
+#detail .actions:not(:has(> :not([hidden]))) { display: none; }
 #detail .moment { border-top: 1px solid var(--line); padding: 8px 0; }
 #detail time { color: var(--muted); font-size: .8125rem; }
 #tiles { flex: 1; min-height: 0; overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); grid-auto-rows: min-content; gap: 14px; padding: 8px 16px 20px; }
