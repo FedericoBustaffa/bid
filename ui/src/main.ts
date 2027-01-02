@@ -7,6 +7,7 @@ import { begin, fail, open } from "./conversation";
 import { $, input, list, scroller } from "./dom";
 import { startDropdowns } from "./dropdown";
 import { finder, openFinder } from "./finder";
+import "./frame";
 import { startHandwriting } from "./handwriting";
 import { closeKnowledge, onOpenSession, onStudy, openKnowledge } from "./knowledge";
 import { mapOpen } from "./lessonmap";
