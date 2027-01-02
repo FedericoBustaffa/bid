@@ -12,7 +12,7 @@ import { closeKnowledge, onOpenSession, onStudy, openKnowledge } from "./knowled
 import { mapOpen } from "./lessonmap";
 import { resizeChat, startLook } from "./look";
 import { draw, drawState, toBottom } from "./messages";
-import { drawChoice, loadModels, modelsDialog } from "./models";
+import { loadModels, modelsDialog } from "./models";
 import { animateDialogs, closeTopDialog } from "./motion";
 import { drawKeys, voiceForm } from "./providers";
 import { drawSessions, manageDialog, openNeighbour, searchBox, showSidebar, sidebarShown } from "./sessions";
@@ -168,7 +168,7 @@ try {
   const state = await invoke<Start>("start");
   setPreferred(state.choice);
   [chat.choice, chat.roles] = [tutorOf(preferred), rolesOf(preferred)];
-  drawChoice();
+  draw();
   drawSessions(state.sessions);
   drawKeys(state.keys);
   repoState(state.repository);

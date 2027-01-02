@@ -707,6 +707,11 @@ async fn choose_folder(handle: AppHandle, app: State<'_, App>, place: Place, ins
     if let Some(start) = near.or_else(|| handle.path().home_dir().ok()) {
         window = window.set_directory(start);
     }
+    // Else a click on the app hides it behind.
+    #[cfg(windows)]
+    if let Some(main) = handle.get_webview_window("main") {
+        window = window.set_parent(&main);
+    }
     let (tell, told) = tokio::sync::oneshot::channel();
     window.pick_folder(move |picked| {
         let _ = tell.send(picked);
