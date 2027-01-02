@@ -132,6 +132,9 @@ bid-data/
 ## 6. Features
 
 - **Math:** parsed as math and rendered with KaTeX. No visible dollar signs.
+- **Fonts to read better** (built): Luciole and Fira Sans come with the app. With one of them in the
+  chat, formulas use Luciole Math or Fira Math. KaTeX can't use other fonts, so Temml writes these
+  as MathML and the browser draws them. What Temml can't write is drawn by KaTeX.
 - **Visuals** (built): in any session the tutor can have a figure, an animation or an
   interactive demo made, as SVG or HTML, shown in a panel next to the chat. No generated video.
   The app first tries it out unseen, moves its sliders and presses its buttons, and sends

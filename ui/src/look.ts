@@ -1,6 +1,8 @@
 /** Theme, fonts and sizes, kept on this device: others may have other fonts and another screen. */
 
 import { $ } from "./dom";
+import { setMathFont } from "./math";
+import "./fonts.css";
 import { invoke } from "@tauri-apps/api/core";
 
 type Theme = "oled" | "light" | "system";
@@ -11,6 +13,8 @@ const standard: Look = { theme: "oled", uiFont: "", uiSize: 14, chatFont: "", ch
 const sizes = { uiSize: [12, 20], chatSize: [12, 28] } as const;
 /** Used for code until another is chosen, and if it is installed. */
 const CODE = "JetBrainsMono Nerd Font";
+/** The text fonts that come with the app, each with the one for its formulas. */
+const included: Record<string, string> = { Luciole: "Luciole Math", "Fira Sans": "Fira Math" };
 
 const within = (which: keyof typeof sizes, size: number) => Math.min(sizes[which][1], Math.max(sizes[which][0], Math.round(size) || standard[which]));
 
@@ -54,6 +58,7 @@ function apply() {
     $<HTMLInputElement>(`${id}-number`).value = String(value);
   }
   $<HTMLSelectElement>("look-theme").value = look.theme;
+  setMathFont(included[look.chatFont] ?? "");
   redraw();
 }
 
@@ -75,8 +80,9 @@ function fill(id: string, names: string[], chosen: string, standard = "System de
 }
 
 function fillAll(text: string[], code: string[]) {
-  fill("look-ui-font", text, look.uiFont);
-  fill("look-chat-font", text, look.chatFont);
+  const all = [...Object.keys(included), ...text.filter((name) => !(name in included))];
+  fill("look-ui-font", all, look.uiFont);
+  fill("look-chat-font", all, look.chatFont);
   fill("look-mono", code.filter((name) => name !== CODE), look.mono, !text.length || text.includes(CODE) ? CODE : undefined);
 }
 
