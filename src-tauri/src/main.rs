@@ -69,6 +69,8 @@ struct App {
     chatgpt: tokio::sync::Mutex<Option<Access>>,
     /// Set while the browser is signing in.
     signing_in: Mutex<Option<CancellationToken>>,
+    /// The files last searched in, so that the folders aren't read again at each letter.
+    searched: Mutex<Option<(Place, Vec<String>)>>,
     /// Names this computer to OpenAI.
     device: String,
 }
@@ -974,11 +976,15 @@ async fn remove_folder(app: State<'_, App>, place: Place, folder: PathBuf) -> Re
 /// The course files or notes that match, best first, or None when no folder is chosen.
 #[tauri::command]
 async fn find_files(app: State<'_, App>, place: Place, query: String) -> Result<Option<Vec<String>>, String> {
-    let all = match place {
-        Place::Course => material(&app)?.map(|m| m.files("")).transpose()?,
-        Place::Vault => vault(&app)?.map(|v| v.list()).transpose()?,
-        Place::Other => None,
+    // Every search starts with no words, when its window opens.
+    let known = app.searched.lock().unwrap().clone().filter(|(of, _)| *of == place && !query.trim().is_empty());
+    let all = match (known, place) {
+        (Some((_, paths)), _) => Some(paths),
+        (None, Place::Course) => material(&app)?.map(|m| m.files("")).transpose()?,
+        (None, Place::Vault) => vault(&app)?.map(|v| v.list()).transpose()?,
+        (None, Place::Other) => None,
     };
+    *app.searched.lock().unwrap() = all.clone().map(|paths| (place, paths));
     Ok(all.map(|paths| finder::find(&query, paths, 200)))
 }
 
@@ -1654,6 +1660,7 @@ fn main() {
                 pictures: Mutex::default(),
                 chatgpt: Default::default(),
                 signing_in: Mutex::default(),
+                searched: Mutex::default(),
                 device,
                 data,
                 local,

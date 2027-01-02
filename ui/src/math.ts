@@ -3,9 +3,9 @@ import "katex/dist/katex.min.css";
 
 const cache = new Map<string, string>();
 
-/** Draws every formula inside an element. Cached, since a reply is redrawn many times while it arrives. */
+/** Draws the formulas inside an element that aren't drawn yet. Cached, since the same ones come back. */
 export function drawMath(root: HTMLElement) {
-  for (const span of root.querySelectorAll<HTMLElement>(".math")) {
+  for (const span of root.querySelectorAll<HTMLElement>(".math:not([data-drawn])")) {
     const tex = span.dataset.tex ?? "";
     const displayMode = span.dataset.display !== undefined;
     const key = `${displayMode}${tex}`;
@@ -16,5 +16,6 @@ export function drawMath(root: HTMLElement) {
       cache.set(key, html);
     }
     span.innerHTML = html;
+    span.dataset.drawn = "";
   }
 }

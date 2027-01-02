@@ -20,6 +20,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
+    sync::Mutex,
     time::{SystemTime, UNIX_EPOCH},
 };
 use uuid::Uuid;
@@ -221,14 +222,19 @@ pub struct Summary {
     pub kind: Kind,
 }
 
+/// The files of a chat, with their size and time: the same while nothing was written.
+type Files = Vec<(PathBuf, u64, Option<SystemTime>)>;
+
 pub struct Store {
     root: PathBuf,
     device: String,
+    /// The chats as last listed, so that only those that changed are read again.
+    listed: Mutex<HashMap<Uuid, (Files, Option<Summary>)>>,
 }
 
 impl Store {
     pub fn new(data: &Path, device: String) -> Self {
-        Self { root: data.join("sessions"), device }
+        Self { root: data.join("sessions"), device, listed: Mutex::default() }
     }
 
     pub fn append(&self, session: Uuid, message: &Message) -> io::Result<()> {
@@ -290,12 +296,32 @@ impl Store {
     }
 
     pub fn list(&self) -> io::Result<Vec<Summary>> {
-        let mut out = Vec::new();
+        let mut listed = self.listed.lock().unwrap();
+        let mut now = HashMap::new();
         for id in self.ids()? {
-            out.extend(self.open(id)?.map(|(chat, _)| chat));
+            // Looked at before reading: what is written meanwhile is read the next time.
+            let files = self.files(id)?;
+            let chat = match listed.remove(&id) {
+                Some((before, chat)) if before == files => chat,
+                _ => self.open(id)?.map(|(chat, _)| chat),
+            };
+            now.insert(id, (files, chat));
         }
-        out.sort_by_key(|s| std::cmp::Reverse(s.updated));
+        *listed = now;
+        let mut out: Vec<Summary> = listed.values().filter_map(|(_, chat)| chat.clone()).collect();
+        out.sort_by_key(|s| std::cmp::Reverse((s.updated, s.id)));
         Ok(out)
+    }
+
+    fn files(&self, session: Uuid) -> io::Result<Files> {
+        let mut files = Files::new();
+        for entry in fs::read_dir(self.root.join(session.to_string()))? {
+            let entry = entry?;
+            let about = entry.metadata()?;
+            files.push((entry.path(), about.len(), about.modified().ok()));
+        }
+        files.sort();
+        Ok(files)
     }
 
     /// A session and its messages, or nothing if it is deleted or empty.
@@ -385,16 +411,15 @@ fn lower(c: char) -> char {
 
 /// The text around the first of the words, if all of them are there.
 fn find(text: &str, words: &[Vec<char>]) -> Option<String> {
-    let all: Vec<char> = text.chars().collect();
-    let low: Vec<char> = all.iter().copied().map(lower).collect();
+    let low: Vec<char> = text.chars().map(lower).collect();
     let mut first = usize::MAX;
     for word in words {
         first = first.min(low.windows(word.len()).position(|part| part == word)?);
     }
-    let (from, to) = (first.saturating_sub(30), all.len().min(first + 90));
-    let part: String = all[from..to].iter().collect();
+    let (from, to) = (first.saturating_sub(30), low.len().min(first + 90));
+    let part: String = text.chars().skip(from).take(to - from).collect();
     let part = part.split_whitespace().collect::<Vec<_>>().join(" ");
-    Some(format!("{}{part}{}", if from > 0 { "…" } else { "" }, if to < all.len() { "…" } else { "" }))
+    Some(format!("{}{part}{}", if from > 0 { "…" } else { "" }, if to < low.len() { "…" } else { "" }))
 }
 
 fn title(text: &str) -> String {
@@ -416,6 +441,27 @@ mod tests {
         store.append(session, &message).unwrap();
         message
     }
+    #[test]
+    fn the_list_follows_what_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let (here, there) = (Store::new(dir.path(), "a".into()), Store::new(dir.path(), "b".into()));
+        let (one, two) = (Uuid::now_v7(), Uuid::now_v7());
+        let titles = || here.list().unwrap().into_iter().map(|c| c.title).collect::<Vec<_>>();
+        let first = say(&here, one, None, Role::User, "one", 1);
+        say(&here, two, None, Role::User, "two", 2);
+        assert_eq!(titles(), ["two", "one"]);
+        assert_eq!(titles(), ["two", "one"]);
+        // From another device too, as when syncing.
+        say(&there, one, Some(&first), Role::Assistant, "reply", 3);
+        assert_eq!(titles(), ["one", "two"]);
+        there.rename(two, "other").unwrap();
+        assert_eq!(titles(), ["one", "other"]);
+        here.delete(one).unwrap();
+        assert_eq!(titles(), ["other"]);
+        fs::remove_dir_all(dir.path().join("sessions").join(two.to_string())).unwrap();
+        assert!(titles().is_empty());
+    }
+
     fn texts(store: &Store, session: Uuid) -> Vec<String> {
         store.load(session).unwrap().into_iter().map(|m| m.text).collect()
     }

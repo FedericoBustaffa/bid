@@ -13,6 +13,7 @@ import { welcome } from "./welcome";
 import { label, MapView, SMALLEST, type Start as ConceptStart, type Topic } from "./map";
 import { animateDialogs, closeTopDialog, fadeWords, fly, follower, patch } from "./motion";
 import { drawMath } from "./math";
+import { arrange, settle, startSettling } from "./settle";
 import { closeVisual, showVisual, tryOut, visualShown, type Visual } from "./visual";
 
 interface Summary { id: string; title: string; updated: number; kind: "chat" | "lesson" | "review" | "exam" }
@@ -73,53 +74,69 @@ function element(tag: string, className: string, text = "") {
   return node;
 }
 
-function body(html: string) {
+function body(html: string, math = true) {
   const node = element("div", "body");
   node.innerHTML = html; // rendered by the Rust side, which escapes any HTML in the text
-  drawMath(node);
+  if (math) drawMath(node);
   return node;
 }
 
+/** The messages of each chat as they were drawn, to use again those that are still the same. */
+const drawn = new WeakMap<Chat, Map<string, { as: string; node: HTMLElement }>>();
+
 function draw() {
-  list.replaceChildren(
-    ...chat.messages.map((m, i) => {
-      const node = element("article", m.role);
-      node.dataset.id = m.id;
-      if (chat.edit?.id === m.id && chat.live === null) {
-        node.append(editor(chat.edit, i));
-        return node;
-      }
-      node.append(body(m.html));
-      for (const code of node.querySelectorAll("pre")) copyable(code);
-      if (m.plan) node.append(planView(m.plan, i === chat.messages.length - 1 && chat.live === null));
-      if (m.visuals.length) node.append(visualList(m.visuals));
-      if (m.jobs.length) node.append(jobList(m.jobs));
-      if (m.pages.length) node.append(pageList(m.pages));
-      if (m.records.length) node.append(recordList(m.records));
-      if (m.role === "assistant") {
-        const last = i === chat.messages.length - 1;
-        const foot = element("footer", "", [m.model, m.effort && `thinking ${effortName(m.effort)}`, m.incomplete && `Incomplete: ${m.incomplete}`].filter(Boolean).join(" · "));
-        if (last && chat.live === null) foot.append(retryButton("Reply again"));
-        foot.append(copyButton(m.source));
-        node.append(foot);
-      } else {
-        const foot = element("footer", "");
-        if (m.editable && chat.live === null) {
-          const edit = element("button", "quiet", "Edit");
-          edit.onclick = () => {
-            startEditing({ id: m.id, text: m.source });
-            const field = list.querySelector<HTMLTextAreaElement>(".editor textarea")!;
-            field.focus({ preventScroll: true });
-            field.closest("article")!.scrollIntoView({ block: "nearest" });
-          };
-          foot.append(edit);
-        }
-        foot.append(copyButton(m.source));
-        node.append(foot);
-      }
+  const before = drawn.get(chat);
+  const now = new Map<string, { as: string; node: HTMLElement }>();
+  drawn.set(chat, now);
+  arrange(list, chat.messages.map((m, i) => {
+    const idle = chat.live === null;
+    const last = i === chat.messages.length - 1;
+    const editing = chat.edit?.id === m.id && idle;
+    // All that the message is drawn from.
+    const as = JSON.stringify([m, idle && (last || m.role === "user")]);
+    const same = before?.get(m.id);
+    if (!editing && same?.as === as) {
+      now.set(m.id, same);
+      same.node.removeAttribute("data-found");
+      return same.node;
+    }
+    const node = element("article", m.role);
+    node.dataset.id = m.id;
+    if (editing) {
+      node.append(editor(chat.edit!, i));
       return node;
-    }),
-  );
+    }
+    now.set(m.id, { as, node });
+    node.append(body(m.html));
+    for (const code of node.querySelectorAll("pre")) copyable(code);
+    if (m.plan) node.append(planView(m.plan, last && idle));
+    if (m.visuals.length) node.append(visualList(m.visuals));
+    if (m.jobs.length) node.append(jobList(m.jobs));
+    if (m.pages.length) node.append(pageList(m.pages));
+    if (m.records.length) node.append(recordList(m.records));
+    if (m.role === "assistant") {
+      const foot = element("footer", "", [m.model, m.effort && `thinking ${effortName(m.effort)}`, m.incomplete && `Incomplete: ${m.incomplete}`].filter(Boolean).join(" · "));
+      if (last && idle) foot.append(retryButton("Reply again"));
+      foot.append(copyButton(m.source));
+      node.append(foot);
+    } else {
+      const foot = element("footer", "");
+      if (m.editable && idle) {
+        const edit = element("button", "quiet", "Edit");
+        edit.onclick = () => {
+          startEditing({ id: m.id, text: m.source });
+          const field = list.querySelector<HTMLTextAreaElement>(".editor textarea")!;
+          field.focus({ preventScroll: true });
+          field.closest("article")!.scrollIntoView({ block: "nearest" });
+        };
+        foot.append(edit);
+      }
+      foot.append(copyButton(m.source));
+      node.append(foot);
+    }
+    return node;
+  }));
+  markVisual();
   if (!chat.messages.length && chat.live === null && !chat.id) {
     list.append(chat.exam ? welcome("exam") : chat.note !== null ? welcome("review", noteName(chat.note)) : welcome(chat.lesson !== null ? "lesson" : "chat"));
   }
@@ -142,6 +159,7 @@ function draw() {
   drawPapers(chat);
   drawPairing(chat);
   drawLessonMap().catch(fail);
+  settle();
 }
 
 /** A plan as a graph. Choosing a concept shows what it depends on and what needs it. */
@@ -253,13 +271,14 @@ function drawLive() {
   const node = document.getElementById("live");
   if (!node || chat.live === null) return;
   const follow = following.on || nearBottom();
-  const reply = chat.live ? body(chat.live) : element("p", "waiting", chat.work ? "Waiting for the helper…" : "Thinking…");
+  const reply = chat.live ? body(chat.live, false) : element("p", "waiting", chat.work ? "Waiting for the helper…" : "Thinking…");
   if (chat.live) fadeWords(reply, (chat.times ??= []));
   const shown = node.lastElementChild;
   // In place, unless the helper has done something more or the first words are here.
   if (chat.live && shown?.matches(".body") && node.dataset.jobs === String(chat.done.length)) patch(shown, reply);
   else node.replaceChildren(...(chat.done.length ? [jobList(chat.done)] : []), reply);
   node.dataset.jobs = String(chat.done.length);
+  drawMath(node); // only what has just arrived
   if (follow) following.go();
 }
 
@@ -334,7 +353,11 @@ function visualList(visuals: Visual[]) {
 
 function openVisual(visual: Visual) {
   showVisual(visual);
-  for (const button of list.querySelectorAll<HTMLElement>("[data-visual]")) button.setAttribute("aria-pressed", String(button.dataset.visual === visual.id));
+  markVisual();
+}
+
+function markVisual() {
+  for (const button of list.querySelectorAll<HTMLElement>("[data-visual]")) button.setAttribute("aria-pressed", String(button.dataset.visual === visualShown()));
 }
 
 /** The course pages a reply is based on, one button per page. */
@@ -1630,7 +1653,8 @@ startShortcuts({
 }, escape);
 startDropdowns();
 animateDialogs();
-startLook(() => setInput(input.value));
+startSettling(list, scroller);
+startLook(() => { setInput(input.value); settle(true); });
 try {
   invoke<VoiceKey>("voice_key").then((state) => $("voice-key").replaceChildren(voiceForm(state)), fail);
   await startVoice({
