@@ -11,7 +11,7 @@ import { shortcutsToTell, startShortcuts } from "./shortcuts";
 import { used, waysUsed } from "./ways";
 import { welcome } from "./welcome";
 import { label, MapView, SMALLEST, type Start as ConceptStart, type Topic } from "./map";
-import { animateDialogs, closeTopDialog, fadeWords, fly, follower } from "./motion";
+import { animateDialogs, closeTopDialog, fadeWords, fly, follower, patch } from "./motion";
 import { drawMath } from "./math";
 import { closeVisual, showVisual, tryOut, visualShown, type Visual } from "./visual";
 
@@ -255,7 +255,11 @@ function drawLive() {
   const follow = following.on || nearBottom();
   const reply = chat.live ? body(chat.live) : element("p", "waiting", chat.work ? "Waiting for the helper…" : "Thinking…");
   if (chat.live) fadeWords(reply, (chat.times ??= []));
-  node.replaceChildren(...(chat.done.length ? [jobList(chat.done)] : []), reply);
+  const shown = node.lastElementChild;
+  // In place, unless the helper has done something more or the first words are here.
+  if (chat.live && shown?.matches(".body") && node.dataset.jobs === String(chat.done.length)) patch(shown, reply);
+  else node.replaceChildren(...(chat.done.length ? [jobList(chat.done)] : []), reply);
+  node.dataset.jobs = String(chat.done.length);
   if (follow) following.go();
 }
 
@@ -788,14 +792,24 @@ function setInput(text: string) {
 }
 /** One line, as the style sheet says, until the text needs more. Empty, the hint would be measured instead. */
 function fitInput() {
-  input.style.height = "";
-  if (input.value && input.scrollHeight > input.clientHeight + 1) input.style.height = `${input.scrollHeight + input.offsetHeight - input.clientHeight}px`; // with its border
+  measure.value = input.value;
+  const more = input.value && measure.scrollHeight > measure.clientHeight + 1;
+  const height = more ? `${measure.scrollHeight + measure.offsetHeight - measure.clientHeight}px` : ""; // with its border
+  if (input.style.height !== height) input.style.height = height;
 }
+/** A hidden copy to measure: resizing the box itself at each key would lay out the whole chat again. */
+const measure = document.createElement("textarea");
+measure.id = "measure";
+measure.rows = 1;
+measure.tabIndex = -1;
+measure.ariaHidden = "true";
+document.body.append(measure);
 // Another width breaks the lines elsewhere.
 let inputWidth = 0;
 new ResizeObserver(() => {
   if (input.clientWidth === inputWidth) return;
   inputWidth = input.clientWidth;
+  measure.style.width = `${input.offsetWidth}px`;
   fitInput();
 }).observe(input);
 
@@ -1431,7 +1445,7 @@ $("composer").onsubmit = (event) => {
     send(input.value.trim(), null, chat.papers);
   }
 };
-input.oninput = () => setInput(input.value);
+input.oninput = fitInput;
 input.onkeydown = (event) => {
   if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
   event.preventDefault();

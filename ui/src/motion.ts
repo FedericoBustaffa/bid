@@ -7,8 +7,8 @@ const FADE = 450;
 const QUEUE = 500;
 
 /**
- * Fades in the words of a reply that is still arriving. It is drawn anew each time more
- * arrives, so `times` keeps when each word started, and a fade goes on where it was.
+ * Fades in the words of a reply that is still arriving, each in a span of its own, so that
+ * `patch` can keep those already shown. `times` keeps when each word started.
  */
 export function fadeWords(root: HTMLElement, times: number[]) {
   if (still()) return;
@@ -23,6 +23,8 @@ export function fadeWords(root: HTMLElement, times: number[]) {
   const words = pieces.map((piece) => (piece instanceof Element ? [piece] : piece.textContent!.match(/\s*\S+\s*/g)!));
   // What just arrived takes its turns, quicker when there is much of it.
   const total = words.reduce((sum, some) => sum + some.length, 0);
+  // Less than before: the text was replaced, and what comes next is new.
+  times.length = Math.min(times.length, total);
   const step = Math.min(35, QUEUE / Math.max(1, total - times.length));
   let index = 0;
   const start = () => {
@@ -32,6 +34,10 @@ export function fadeWords(root: HTMLElement, times: number[]) {
   const fade = (node: HTMLElement, at: number) => {
     node.classList.add("arriving");
     node.style.animationDelay = `${at - now}ms`;
+    node.onanimationend = () => {
+      node.classList.remove("arriving");
+      node.style.animationDelay = "";
+    };
     return node;
   };
   pieces.forEach((piece, i) => {
@@ -42,13 +48,38 @@ export function fadeWords(root: HTMLElement, times: number[]) {
     }
     const parts = (words[i] as RegExpMatchArray).map((word) => {
       const at = start();
-      if (now - at >= FADE) return word;
       const span = document.createElement("span");
+      span.className = "word";
       span.textContent = word;
-      return fade(span, at);
+      return now - at < FADE ? fade(span, at) : span;
     });
     (piece as Text).replaceWith(...parts);
   });
+}
+
+/** The same element, whatever it contains. How a word fades doesn't count. */
+function alike(a: Node, b: Node) {
+  if (!(a instanceof HTMLElement && b instanceof HTMLElement)) return a.nodeName === b.nodeName && !(a instanceof Element);
+  if (a.matches(".word")) return b.matches(".word");
+  if (a.matches(".math")) return b.matches(".math") && a.dataset.tex === b.dataset.tex && a.dataset.display === b.dataset.display;
+  return a.cloneNode(false).isEqualNode(b.cloneNode(false));
+}
+
+/**
+ * Makes `shown` the same as `next`, touching only what differs. Drawing a whole reply anew
+ * many times a second makes the text already there flicker.
+ */
+export function patch(shown: Node, next: Node) {
+  const [old, all] = [[...shown.childNodes], [...next.childNodes]];
+  all.forEach((node, i) => {
+    const there = old[i];
+    if (!there) shown.appendChild(node);
+    else if (!alike(there, node)) shown.replaceChild(node, there);
+    else if (there instanceof HTMLElement && there.matches(".math")) return;
+    else if (there instanceof HTMLElement && !there.matches(".word")) patch(there, node);
+    else if (there.textContent !== node.textContent) there.textContent = node.textContent;
+  });
+  for (const extra of old.slice(all.length)) shown.removeChild(extra);
 }
 
 /** Keeps the end in sight by gliding there. Scrolling by hand stops it. */
