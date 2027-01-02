@@ -1,5 +1,6 @@
 /** Theme, fonts and sizes, kept on this device: others may have other fonts and another screen. */
 
+import { $ } from "./dom";
 import { invoke } from "@tauri-apps/api/core";
 
 type Theme = "oled" | "light" | "system";
@@ -10,8 +11,6 @@ const standard: Look = { theme: "oled", uiFont: "", uiSize: 14, chatFont: "", ch
 const sizes = { uiSize: [12, 20], chatSize: [12, 28] } as const;
 /** Used for code until another is chosen, and if it is installed. */
 const CODE = "JetBrainsMono Nerd Font";
-
-const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
 const within = (which: keyof typeof sizes, size: number) => Math.min(sizes[which][1], Math.max(sizes[which][0], Math.round(size) || standard[which]));
 

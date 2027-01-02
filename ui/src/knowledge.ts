@@ -1,8 +1,7 @@
+import { $, element } from "./dom";
 import { invoke } from "@tauri-apps/api/core";
-import { html, label, make, MapView, names, type Concept, type Status, type Start, type Topic, type Moment } from "./map";
+import { html, label, MapView, names, type Concept, type Status, type Start, type Topic, type Moment } from "./map";
 
-
-const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const view = $("knowledge");
 const order = $<HTMLSelectElement>("order");
 order.value = localStorage.getItem("topic-order") ?? "used-down";
@@ -104,22 +103,22 @@ function draw() {
 /** The topics as a collage: a square each, with what is known about it at a glance. */
 function drawTiles() {
   $("tiles").replaceChildren(...sorted().map((topic) => {
-    const tile = make("button", "tile");
+    const tile = element("button", "tile");
     const total = topic.concepts.filter((c) => !c.goal).length;
-    const bar = make("span", "bar");
+    const bar = element("span", "bar");
     bar.append(...(Object.keys(names) as Status[]).filter((s) => counted(topic, s)).map((s) => {
-      const part = make("span", "");
+      const part = element("span", "");
       part.dataset.status = s;
       part.style.flexGrow = String(counted(topic, s));
       return part;
     }));
     const done = counted(topic, "solid");
     tile.append(
-      make("strong", "", topic.name),
-      make("span", "goal", topic.goal),
+      element("strong", "", topic.name),
+      element("span", "goal", topic.goal),
       bar,
-      make("small", "", `${total} ${total === 1 ? "concept" : "concepts"}${total ? ` · ${done} solid` : ""}`),
-      make("small", "", `Started ${date(began(topic))} · used ${date(topic.last)}`),
+      element("small", "", `${total} ${total === 1 ? "concept" : "concepts"}${total ? ` · ${done} solid` : ""}`),
+      element("small", "", `Started ${date(began(topic))} · used ${date(topic.last)}`),
     );
     tile.onclick = () => {
       [topicId, selected] = [topic.id, ""];
@@ -136,18 +135,18 @@ function drawDetail(topic: Topic) {
 }
 
 function conceptDetail(topic: Topic, concept: Concept): HTMLElement[] {
-  const status = make("p", "status", label(concept));
+  const status = element("p", "status", label(concept));
   status.dataset.status = concept.status;
   const out = [html("h2", concept.name), status];
-  if (concept.checked) out.push(make("p", "hint", `Last checked ${date(concept.checked)}`));
-  const actions = make("div", "actions");
+  if (concept.checked) out.push(element("p", "hint", `Last checked ${date(concept.checked)}`));
+  const actions = element("div", "actions");
   out.push(actions);
   if (concept.sheet) {
-    const button = make("button", "", "Read the theory sheet");
+    const button = element("button", "", "Read the theory sheet");
     button.onclick = () => openSheet(topic.id, concept.sheet!);
     actions.append(button);
   }
-  const start = make("button", "", "See in chat");
+  const start = element("button", "", "See in chat");
   start.title = "Go to the reply where it started";
   start.hidden = true;
   actions.append(start);
@@ -157,35 +156,35 @@ function conceptDetail(topic: Topic, concept: Concept): HTMLElement[] {
     start.onclick = () => openSession(at.session, at.message);
     start.hidden = false;
   }, showError);
-  if (concept.sources) out.push(make("h3", "", "Where"), html("p", concept.sources));
+  if (concept.sources) out.push(element("h3", "", "Where"), html("p", concept.sources));
   // Some may belong to other topics, which this map doesn't show.
   const requires = topics.flatMap((t) => t.concepts.filter((c) => concept.requires.includes(c.id)).map((c) => ({ t, c })));
   if (requires.length) {
     const list = listOf(requires.map(({ c }) => `${c.name} (${label(c)})`));
     requires.forEach(({ t }, i) => { if (t !== topic) list.children[i].append(`, from ${t.name}`); });
-    out.push(make("h3", "", "Requires"), list);
+    out.push(element("h3", "", "Requires"), list);
   }
-  out.push(make("h3", "", "Evidence"));
-  if (!concept.history.length) out.push(make("p", "hint", "Nothing recorded."));
+  out.push(element("h3", "", "Evidence"));
+  if (!concept.history.length) out.push(element("p", "hint", "Nothing recorded."));
   out.push(...moments(concept.history));
   if (!concept.goal) {
-    const row = make("div", "row");
+    const row = element("div", "row");
     row.append(correction("I know this", concept, "known"), correction("I'm shaky on this", concept, "shaky"));
-    out.push(make("h3", "", "Not right?"), row);
+    out.push(element("h3", "", "Not right?"), row);
   }
   return out;
 }
 
 function topicDetail(topic: Topic): HTMLElement[] {
-  const out = [make("h2", "", topic.name)];
+  const out = [element("h2", "", topic.name)];
   if (topic.goal) out.push(html("p", topic.goal));
-  if (topic.last) out.push(make("p", "hint", `Last studied ${date(topic.last)}`));
-  const button = make("button", "primary", "Continue in a lesson");
+  if (topic.last) out.push(element("p", "hint", `Last studied ${date(topic.last)}`));
+  const button = element("button", "primary", "Continue in a lesson");
   button.onclick = () => study(topic.id, topic.name);
   out.push(button);
   const open = topic.misconceptions.filter((m) => !m.resolved);
-  if (open.length) out.push(make("h3", "", "Open misconceptions"), listOf(open.map((m) => m.text)));
-  if (topic.review.length) out.push(make("h3", "", "To review"), listOf(topic.review));
+  if (open.length) out.push(element("h3", "", "Open misconceptions"), listOf(open.map((m) => m.text)));
+  if (topic.review.length) out.push(element("h3", "", "To review"), listOf(topic.review));
   const resolved = topic.misconceptions.filter((m) => m.resolved);
   if (resolved.length) out.push(folded(`Resolved misconceptions (${resolved.length})`, [listOf(resolved.map((m) => m.text))]));
   if (topic.questions.length) out.push(folded(`Past questions (${topic.questions.length})`, moments(topic.questions)));
@@ -193,7 +192,7 @@ function topicDetail(topic: Topic): HTMLElement[] {
 }
 
 function correction(text: string, concept: Concept, level: "known" | "shaky") {
-  const button = make("button", "", text);
+  const button = element("button", "", text);
   button.onclick = async () => {
     try {
       await invoke("correct", { concept: concept.id, level });
@@ -217,10 +216,10 @@ async function openSheet(topic: string, name: string) {
 }
 
 const moments = (all: Moment[]) => all.toReversed().map((m) => {
-  const node = make("div", "moment");
-  node.append(make("time", "", date(m.time)), html("div", m.text));
+  const node = element("div", "moment");
+  node.append(element("time", "", date(m.time)), html("div", m.text));
   if (m.session) {
-    const button = make("button", "", "Open the lesson");
+    const button = element("button", "", "Open the lesson");
     button.onclick = () => openSession(m.session!);
     node.append(button);
   }
@@ -228,13 +227,13 @@ const moments = (all: Moment[]) => all.toReversed().map((m) => {
 });
 
 function folded(title: string, content: HTMLElement[]) {
-  const node = make("details", "");
-  node.append(make("summary", "", title), ...content);
+  const node = element("details", "");
+  node.append(element("summary", "", title), ...content);
   return node;
 }
 
 function listOf(items: string[]) {
-  const list = make("ul", "");
+  const list = element("ul", "");
   list.append(...items.map((item) => html("li", item)));
   return list;
 }

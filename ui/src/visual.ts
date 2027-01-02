@@ -1,13 +1,12 @@
 /** Figures, animations and demos written by the tutor, in frames that can't reach the app or the network. */
 
+import { $ } from "./dom";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { parse, type Node } from "acorn";
 import { dark as isDark, size, textFont } from "./look";
 
 export interface Visual { id: string; title: string; code: string }
 interface Trial { errors: string[]; flaws: string[] }
-
-const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
 /** Colors in light and dark, under the names the tutor knows. They match style.css, except the
  *  accent: the app's green would look the same as "good" in a figure. */

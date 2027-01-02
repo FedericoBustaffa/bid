@@ -1,3 +1,4 @@
+import { element } from "./dom";
 import { layout } from "./layout";
 import { command } from "./keys";
 import { drawMath } from "./math";
@@ -82,18 +83,18 @@ export class MapView {
   draw(all: Concept[], { selected = "", current = "", progress = false }: Shown) {
     const concepts = this.detailed ? all : tackled(all);
     const nodes = concepts.map((concept) => {
-      const node = make("button", "node");
+      const node = element("button", "node");
       node.dataset.status = concept.status;
       node.setAttribute("aria-pressed", String(concept.id === selected));
       node.append(html("span", concept.name, "name"));
-      if (this.detailed) node.append(make("small", "", label(concept)));
+      if (this.detailed) node.append(element("small", "", label(concept)));
       else node.title = label(concept);
       if (concept.id === current) node.setAttribute("aria-current", "step");
       node.onclick = () => this.choose(concept.id);
       return node;
     });
     // Each is as wide as its name needs, which only the page can tell.
-    const scales = make("div", "map measuring");
+    const scales = element("div", "map measuring");
     scales.append(...nodes);
     document.body.append(scales);
     const unit = rem();
@@ -103,7 +104,7 @@ export class MapView {
 
     const placed = layout(concepts.map((c, i) => ({ id: c.id, requires: c.requires, width: widths[i] })), height);
     this.size = placed;
-    const canvas = make("div", "canvas");
+    const canvas = element("div", "canvas");
     canvas.style.width = `${placed.width}rem`;
     canvas.style.height = `${placed.height}rem`;
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -134,7 +135,7 @@ export class MapView {
     const { scrollLeft, scrollTop } = this.box;
     const again = this.box.childElementCount > 0;
     // Scaled as a drawing, so that text keeps its lines; the frame gives it the scaled size.
-    const frame = make("div", "frame");
+    const frame = element("div", "frame");
     frame.append(canvas);
     this.box.replaceChildren(frame);
     this.apply();
@@ -187,16 +188,9 @@ export class MapView {
   }
 }
 
-export function make(tag: string, className: string, text = "") {
-  const node = document.createElement(tag);
-  node.className = className;
-  node.textContent = text;
-  return node;
-}
-
 /** For text the Rust side has already rendered and escaped. */
 export function html(tag: string, content: string, className = "") {
-  const node = make(tag, className);
+  const node = element(tag, className);
   node.innerHTML = content;
   drawMath(node);
   return node;

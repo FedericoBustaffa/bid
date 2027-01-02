@@ -1,5 +1,6 @@
 /** What the keys do, and the page of the settings where they are changed. Kept on this device. */
 
+import { $ } from "./dom";
 import { mac, pressed, unusable, written } from "./keys";
 
 interface Action { name: string; keys: string; /** Goes on while the keys are held. */ repeats?: boolean; /** Works with a dialog open too. */ always?: boolean }
@@ -45,7 +46,6 @@ export type ActionId = { [G in keyof Groups]: keyof Groups[G] }[keyof Groups];
 const actions = Object.assign({}, ...Object.values(groups)) as Record<ActionId, Action>;
 const ids = Object.keys(actions) as ActionId[];
 const KEY = "shortcuts";
-const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
 /** Only what was changed. Empty means no keys. */
 let changed: Partial<Record<ActionId, string>> = {};

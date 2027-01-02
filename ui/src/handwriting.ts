@@ -1,5 +1,6 @@
 /** Pages written on a paired tablet or photographed with a phone: they arrive in one chat, are read, checked and sent. */
 
+import { $, element } from "./dom";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { drawMath } from "./math";
@@ -39,7 +40,6 @@ interface Window<C extends Desk> {
 }
 let host: Window<Desk>;
 
-const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const dialog = $<HTMLDialogElement>("pair");
 const large = $<HTMLDialogElement>("reading");
 /** The page open in large. */
@@ -64,13 +64,6 @@ export function forgetChat(id: string) {
     end();
   }
   for (const chat of kept) if (chat.id === id) kept.delete(chat);
-}
-
-function element(tag: string, className: string, text = "") {
-  const node = document.createElement(tag);
-  node.className = className;
-  node.textContent = text;
-  return node;
 }
 
 function button(text: string, action: () => void) {

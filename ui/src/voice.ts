@@ -1,12 +1,12 @@
 /** Dictation: the message box becomes a recording, and then the words that were said. */
 
+import { $ } from "./dom";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 interface Hearing { level: number; seconds: number; ended: string | null }
 export interface VoiceKey { saved: boolean; variable: string | null; error: string | null }
 
-const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 /** Enough for the widest window. The oldest are cut off in a narrow one. */
 const bars = 110;
 

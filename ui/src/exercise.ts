@@ -1,3 +1,4 @@
+import { element } from "./dom";
 import { indentWithTab } from "@codemirror/commands";
 import { python } from "@codemirror/lang-python";
 import { HighlightStyle, indentUnit, syntaxHighlighting } from "@codemirror/language";
@@ -35,13 +36,6 @@ const draftKey = (id: string) => `draft-${id}`;
 
 /** The panel of the last exercise. The messages are redrawn often, the editor must not be. */
 let open: { id: string; node: HTMLElement; submit: HTMLButtonElement; send: (code: string) => void } | null = null;
-
-function element(tag: string, className: string, text = "") {
-  const node = document.createElement(tag);
-  node.className = className;
-  node.textContent = text;
-  return node;
-}
 
 export function exercisePanel(exercise: Exercise, session: string, busy: boolean, send: (code: string) => void) {
   if (open?.id !== exercise.id) open = build(exercise, session);
