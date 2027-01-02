@@ -5,6 +5,18 @@
 @import "@fontsource/fira-sans/600-italic.css";
 @import "@fontsource/fira-sans/700.css";
 @import "@fontsource/fira-sans/700-italic.css";
+@import "@fontsource/noto-sans/400.css";
+@import "@fontsource/noto-sans/400-italic.css";
+@import "@fontsource/noto-sans/600.css";
+@import "@fontsource/noto-sans/600-italic.css";
+@import "@fontsource/noto-sans/700.css";
+@import "@fontsource/noto-sans/700-italic.css";
+@import "@fontsource/libertinus-serif/400.css";
+@import "@fontsource/libertinus-serif/400-italic.css";
+@import "@fontsource/libertinus-serif/600.css";
+@import "@fontsource/libertinus-serif/600-italic.css";
+@import "@fontsource/libertinus-serif/700.css";
+@import "@fontsource/libertinus-serif/700-italic.css";
 @import "temml/dist/Temml-Local.css";
 
 @font-face { font-family: Luciole; src: url("../fonts/Luciole-Regular.ttf"); }
@@ -13,5 +25,7 @@
 @font-face { font-family: Luciole; font-weight: 700; font-style: italic; src: url("../fonts/Luciole-BoldItalic.ttf"); }
 @font-face { font-family: "Luciole Math"; src: url("../fonts/Luciole-Math.otf"); }
 @font-face { font-family: "Fira Math"; src: url("../fonts/FiraMath-Regular.otf"); }
+@font-face { font-family: "Noto Sans Math"; src: url("../fonts/NotoSansMath-Regular.otf"); }
+@font-face { font-family: "Libertinus Math"; src: url("../fonts/LibertinusMath-Regular.otf"); }
 
 .math math { font-family: var(--math-font), "Cambria Math", "STIX Two Math", "Noto Sans Math", math; }

@@ -5,7 +5,7 @@ import { setMathFont } from "./math";
 import "./fonts.css";
 import { invoke } from "@tauri-apps/api/core";
 
-type Theme = "oled" | "light" | "system";
+type Theme = "dark" | "oled" | "light" | "system";
 /** The interface and the chat have a font and a size each, so reading larger doesn't zoom the app. */
 interface Look { theme: Theme; uiFont: string; uiSize: number; chatFont: string; chatSize: number; mono: string }
 const KEY = "look";
@@ -14,7 +14,7 @@ const sizes = { uiSize: [12, 20], chatSize: [12, 28] } as const;
 /** Used for code until another is chosen, and if it is installed. */
 const CODE = "JetBrainsMono Nerd Font";
 /** The text fonts that come with the app, each with the one for its formulas. */
-const included: Record<string, string> = { Luciole: "Luciole Math", "Fira Sans": "Fira Math" };
+const included: Record<string, string> = { Luciole: "Luciole Math", "Fira Sans": "Fira Math", "Noto Sans": "Noto Sans Math", "Libertinus Serif": "Libertinus Math" };
 
 const within = (which: keyof typeof sizes, size: number) => Math.min(sizes[which][1], Math.max(sizes[which][0], Math.round(size) || standard[which]));
 
@@ -24,7 +24,7 @@ function read(): Look {
     // Before, one font and one size were for everything.
     const all = { ...standard, ...(saved.font !== undefined && { uiFont: saved.font, chatFont: saved.font }), ...(saved.size && { chatSize: saved.size }), ...saved };
     return {
-      theme: ["oled", "light", "system"].includes(all.theme) ? all.theme : standard.theme,
+      theme: ["dark", "oled", "light", "system"].includes(all.theme) ? all.theme : standard.theme,
       uiFont: String(all.uiFont),
       uiSize: within("uiSize", Number(all.uiSize)),
       chatFont: String(all.chatFont),
@@ -40,9 +40,19 @@ const look = read();
 const quoted = (name: string, otherwise: string) => (name ? JSON.stringify(name) : otherwise);
 export const size = () => look.chatSize;
 export const textFont = () => quoted(look.chatFont, "system-ui");
-export const dark = () => look.theme === "oled" || (look.theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
+/** The colors in use: following the system, the dark ones are not those of OLED. */
+export const shade = (): "light" | "dark" | "oled" =>
+  look.theme !== "system" ? look.theme : matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 
 let redraw = () => {};
+let drawn = "";
+
+/** Tells what has its colors written in, such as a visual's frame, that they changed. */
+function announceTheme() {
+  if (drawn === shade()) return;
+  drawn = shade();
+  document.dispatchEvent(new Event("themechange"));
+}
 
 function apply() {
   const root = document.documentElement;
@@ -58,6 +68,8 @@ function apply() {
     $<HTMLInputElement>(`${id}-number`).value = String(value);
   }
   $<HTMLSelectElement>("look-theme").value = look.theme;
+  for (const button of document.querySelectorAll<HTMLElement>("[data-theme-choice]")) button.setAttribute("aria-pressed", String(button.dataset.themeChoice === (look.theme === "oled" ? "dark" : look.theme)));
+  announceTheme();
   setMathFont(included[look.chatFont] ?? "");
   redraw();
 }
@@ -102,6 +114,9 @@ export function startLook(changed: () => void) {
   apply();
   const value = (id: string) => $<HTMLInputElement | HTMLSelectElement>(id).value;
   $("look-theme").onchange = () => change({ theme: value("look-theme") as Theme });
+  for (const button of document.querySelectorAll<HTMLElement>("[data-theme-choice]")) button.onclick = () => change({ theme: button.dataset.themeChoice as Theme });
+  // Following the system, the colors change without a choice being made here.
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", announceTheme);
   $("look-ui-font").onchange = () => change({ uiFont: value("look-ui-font") });
   $("look-chat-font").onchange = () => change({ chatFont: value("look-chat-font") });
   $("look-mono").onchange = () => change({ mono: value("look-mono") });

@@ -3,24 +3,26 @@
 import { $ } from "./dom";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { parse, type Node } from "acorn";
-import { dark as isDark, size, textFont } from "./look";
+import { shade, size, textFont } from "./look";
 
 export interface Visual { id: string; title: string; code: string }
 interface Trial { errors: string[]; flaws: string[] }
 
-/** Colors in light and dark, under the names the tutor knows. They match style.css, except the
+/** Colors in light, dark and OLED dark, under the names the tutor knows. They match style.css, except the
  *  accent: the app's green would look the same as "good" in a figure. */
 const colors = {
-  bg: ["#ffffff", "#000000"],
-  text: ["#1b1c1b", "#e3e3e3"],
-  muted: ["#5f645f", "#9aa09b"],
-  line: ["#dde1dd", "#262a27"],
-  accent: ["#24557a", "#8bbce0"],
-  good: ["#15803d", "#4ade80"],
-  warn: ["#c2410c", "#fb923c"],
-  bad: ["#a5281b", "#f0998e"],
+  bg: ["#faf9f6", "#141414", "#000000"],
+  text: ["#262521", "#e6e6e6", "#e3e3e3"],
+  muted: ["#65625a", "#8d8d8d", "#9aa09b"],
+  line: ["#e0ddd3", "#434343", "#262a27"],
+  accent: ["#2b5d80", "#60a5fa", "#8bbce0"],
+  good: ["#2f7a45", "#22c55e", "#4ade80"],
+  warn: ["#b2501a", "#f59e0b", "#fb923c"],
+  bad: ["#a83229", "#ef4444", "#f0998e"],
+  control: ["#2f6a4c", "#8d8d8d", "#7fc894"],
 };
-const palette = (dark: boolean) => Object.entries(colors).map(([name, both]) => [name, both[dark ? 1 : 0]] as const);
+type Shade = ReturnType<typeof shade>;
+const palette = (which: Shade) => Object.entries(colors).map(([name, all]) => [name, all[{ light: 0, dark: 1, oled: 2 }[which]]] as const);
 
 /** Stops loops that never end, which would freeze the whole window. */
 const GUARD = `{
@@ -134,6 +136,19 @@ function guard(code: string, module: boolean, trial: boolean) {
   return out + code.slice(from);
 }
 
+/** The colors of a visual, apart from its other styles so that they can be swapped while it runs. */
+function themeStyle() {
+  const which = shade();
+  return `:root { color-scheme: ${which === "light" ? "light" : "dark"}; ${palette(which).map(([name, value]) => `--${name}: ${value};`).join(" ")} accent-color: var(--control); }`;
+}
+
+/** Runs in the frame of a visual, and takes the new colors when the theme changes. */
+const FOLLOW = `addEventListener("message", (e) => {
+  if (e.source !== parent || typeof e.data?.theme !== "string") return;
+  document.getElementById("__theme").textContent = e.data.theme;
+  dispatchEvent(new Event("themechange"));
+});`;
+
 /** The whole page for a visual. Throws when a script isn't valid. */
 function page(code: string, trial: boolean) {
   const inside = new DOMParser().parseFromString(code, "text/html"); // runs nothing
@@ -145,17 +160,15 @@ function page(code: string, trial: boolean) {
   for (const node of trial ? inside.querySelectorAll("*") : []) {
     for (const { name, value } of [...node.attributes]) if (/^on/.test(name)) node.setAttribute(name, `try{${value}\n${FAILED}`);
   }
-  const dark = isDark();
-  const style = `:root { color-scheme: ${dark ? "dark" : "light"}; ${palette(dark).map(([name, value]) => `--${name}: ${value};`).join(" ")} }
-    * { box-sizing: border-box; }
-    body { margin: 12px; background: var(--bg); color: var(--text); font: ${Math.round(size() * 15 / 16)}px/1.5 ${textFont()}, system-ui, sans-serif; accent-color: ${dark ? "#7fc894" : "#276b3d"}; }
+  const style = `* { box-sizing: border-box; }
+    body { margin: 12px; background: var(--bg); color: var(--text); font: ${Math.round(size() * 15 / 16)}px/1.5 ${textFont()}, system-ui, sans-serif; }
     svg { display: block; max-width: 100%; height: auto; margin: 0 auto; } svg text { font-family: inherit; }
     canvas { display: block; max-width: 100%; margin: 0 auto; }
     button, select, input { font: inherit; color: inherit; }
     button, select { background: transparent; border: 1px solid var(--line); border-radius: 6px; padding: 3px 12px; cursor: pointer; }
     input[type=range] { vertical-align: middle; }`;
   const inspector = trial ? `(${inspect})();` : "";
-  return `<!doctype html><html><head><meta charset="utf-8"><style>${style}</style><script>${GUARD}${inspector}</script>${inside.head.innerHTML}</head><body>${inside.body.innerHTML}</body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><style id="__theme">${themeStyle()}</style><style>${style}</style><script>${GUARD}${FOLLOW}${inspector}</script>${inside.head.innerHTML}</head><body>${inside.body.innerHTML}</body></html>`;
 }
 
 /** A frame that runs a visual as soon as it is on the page. */
@@ -227,7 +240,7 @@ export function closeVisual() {
 /** A still figure as a file of its own: in light colors on white, since notes don't have the app's. */
 function asSvg(code: string) {
   const svg = new DOMParser().parseFromString(code, "text/html").querySelector("svg")!;
-  const values = new Map<string, string>(palette(false));
+  const values = new Map<string, string>(palette("light"));
   svg.setAttribute("xmlns", "http://www.w3.org/2000/svg");
   svg.setAttribute("font-family", "system-ui, sans-serif");
   const box = svg.getAttribute("viewBox")?.split(/[\s,]+/).map(Number);
@@ -242,6 +255,13 @@ function asSvg(code: string) {
     .replace(/currentColor/gi, values.get("text")!);
 }
 
+// The visual on screen goes on as it was, in the new colors. A canvas is only pixels: unless its
+// code draws it again by itself, the visual has to start over.
+document.addEventListener("themechange", () => {
+  if (!shown) return;
+  if (/<canvas|createElement\(\s*["'`]canvas/i.test(shown.code) && !shown.code.includes("themechange")) return showVisual(shown);
+  $("visual-box").querySelector("iframe")?.contentWindow?.postMessage({ theme: themeStyle() }, "*");
+});
 $("visual-close").onclick = closeVisual;
 $("visual-restart").onclick = () => { if (shown) showVisual(shown); };
 $("visual-wide").onclick = () => $("stage").toggleAttribute("data-wide");
