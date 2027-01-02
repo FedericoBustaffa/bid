@@ -27,6 +27,11 @@ reviews notes, examines, and remembers what you know.
 | Practice    | Oral, written and coding exams, no explanations until the debrief   |
 | Note review | Conceptual errors, then gaps, then grammar; images only when asked  |
 
+Each concept is taught in three stages (agreed): a question or two towards the rough idea, if it
+can be discovered, then a precise explanation, then a wrap-up question that probes it. A student
+who struggles gets more explanation and the missing tools, not more questions, and a wrap-up that
+shows a gap keeps the lesson on that concept.
+
 Teaching and practice sessions are listed apart from ordinary chats.
 
 The behaviour rules start from the existing `AGENTS.md`, `teach` and `practice`
@@ -34,11 +39,11 @@ files in the wiki (proposed), including one question per message.
 
 In a lesson the tutor writes to the learner memory through tools (built): open a
 topic, save a plan, record an answer, set a level, record a misconception, save a
-theory sheet. The app checks each one: a concept is known only after two correct
-answers, one of them a wrap-up that puts the pieces together, a topic's goal only
-after a closing review and once every concept holds, and a plan can't have unknown
-or circular dependencies. Each reply shows what it recorded, with an undo. Models
-without tool support can't be used in lessons.
+theory sheet. The app checks each one: a concept is known only after a correct
+wrap-up, which puts the pieces together, a topic's goal only after a closing review
+and once every concept holds, and a plan can't have unknown or circular dependencies.
+Each reply shows what it recorded, with an undo. Models without tool support can't be
+used in lessons.
 
 ## 4. Learner memory
 

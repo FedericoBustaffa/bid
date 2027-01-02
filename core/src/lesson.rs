@@ -166,7 +166,7 @@ pub fn tools() -> Vec<Value> {
         tool("set_level", "Set where the student stands on a concept.",
             json!({
                 "concept": concept,
-                "level": one_of(&["known", "learning", "overview", "shaky"], "known needs two correct answers recorded first, one of them a wrap-up"),
+                "level": one_of(&["known", "learning", "overview", "shaky"], "known needs a correct wrap-up recorded first, and the goal two correct answers"),
                 "note": text("What it is based on"),
             }), &["concept", "level", "note"]),
         tool("record_misconception", "Record a confirmed misconception, or mark an open one as resolved.",
@@ -480,16 +480,16 @@ impl Lesson {
         let shown = |e: &Entry| {
             !gone.contains(&e.id) && matches!(&e.event, Event::Answered { concept: c, verdict: Verdict::Correct, .. } if *c == concept.id)
         };
-        if a.level == Level::Known && self.entries.iter().filter(|e| shown(e)).count() < 2 {
-            return Err("known needs two correct answers recorded on this concept. Go on asking".into());
-        }
         // Small steps answered right don't show that the pieces hold together.
         let together = |e: &Entry| shown(e) && matches!(e.event, Event::Answered { wrapup: true, .. } | Event::Answered { exam: true, .. });
         if a.level == Level::Known && !self.entries.iter().any(together) {
             return Err("known needs a correct wrap-up: ask the student to put the idea together in their own words or as a chain of implications, then record it with wrapup".into());
         }
-        // The whole can't hold while a part of it doesn't.
         if a.level == Level::Known && concept.goal {
+            if self.entries.iter().filter(|e| shown(e)).count() < 2 {
+                return Err("the goal needs two correct answers recorded on it. Go on with the closing review".into());
+            }
+            // The whole can't hold while a part of it doesn't.
             let left: Vec<&str> = topics.iter().filter(|t| t.id == topic).flat_map(|t| &t.concepts).filter(|c| !c.goal && weak(c)).map(|c| c.name.as_str()).collect();
             if !left.is_empty() {
                 return Err(format!("the goal is known only once every concept holds. Go on with: {}", left.join("; ")));
@@ -578,8 +578,7 @@ mod tests {
         assert_eq!(l.run("start_concept", r#"{"concept":"sorted arrays"}"#), "Done.");
         assert_eq!(now(&l), "Sorted arrays");
         l.run("start_concept", r#"{"concept":"halving"}"#);
-        l.run("record_answer", &answer("q1", "correct"));
-        l.run("record_answer", &wrapup("q2"));
+        l.run("record_answer", &wrapup("q1"));
         l.run("set_level", r#"{"concept":"Halving","level":"known"}"#);
         assert_eq!(now(&l), "Search from scratch");
         assert!(l.run("start_concept", r#"{"concept":"Heaps"}"#).starts_with("Not done"));
@@ -629,6 +628,7 @@ mod tests {
         let on = |concept: &str, question: &str, verdict: &str| wrapup(question).replace("halving", concept).replace("correct", verdict);
         let known = |concept: &str| json!({ "concept": concept, "level": "known", "note": "n" }).to_string();
         l.run("record_answer", &on("Search from scratch", "whole 1", "correct"));
+        assert!(l.run("set_level", &known("Search from scratch")).contains("two correct answers"));
         l.run("record_answer", &on("Search from scratch", "whole 2", "correct"));
         assert!(!due(&l));
         assert!(l.run("set_level", &known("Search from scratch")).contains("Go on with: Halving"));

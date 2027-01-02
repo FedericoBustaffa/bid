@@ -22,8 +22,8 @@ Lessons, exams and note reviews, with the AI model you choose.
 **Plans from where you are.** Name a topic and the tutor proposes a path from what you already
 know to the goal. You agree to it, or change it, before starting.
 
-**Asks, instead of only telling.** It explains in small steps, checks each one with a question,
-and notes your misconceptions. Math and code are drawn properly.
+**Asks, instead of only telling.** It lets you reach the rough idea, explains it precisely, checks
+it with a question, and notes your misconceptions. Math and code are drawn properly.
 
 <img src="docs/screenshots/tutor.png" alt="The tutor explaining the cost of search with formulas, then asking a question">
 
