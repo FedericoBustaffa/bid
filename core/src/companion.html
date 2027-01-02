@@ -668,6 +668,13 @@ function cuts() {
     top = clear ? gap.to : end - 0.1;
   }
 }
+/** A canvas as a file, at once. `toBlob` waits for the browser to be idle between frames, which on a still page can take seconds. */
+function encoded(from, type, quality) {
+  const [, data] = from.toDataURL(type, quality).split(",");
+  return new Blob([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], { type });
+}
+/** Shows that a button is at work, and gives that the time to be drawn. */
+const busy = (button) => { button.disabled = true; button.classList.add("busy"); return new Promise((go) => setTimeout(go, 50)); };
 /** Only the part with ink, so that small writing stays readable. Always dark on white and without the grid, which is easier to read. */
 function pictures() {
   const all = strokes.filter((s) => s.length).map(about), edge = 0.03;
@@ -675,7 +682,7 @@ function pictures() {
   const left = all.reduce((a, b) => Math.min(a, b.left), Infinity) - edge, wide = all.reduce((a, b) => Math.max(a, b.right), -Infinity) + edge - left;
   const parts = cuts();
   if (parts.length > PARTS) return null;
-  return Promise.all(parts.map(([from, until]) => {
+  return parts.map(([from, until]) => {
     const high = until - from + 2 * edge, width = Math.min(1600, 1500 / Math.max(wide, high)); // of a whole page, in pixels
     const page = document.createElement("canvas");
     page.width = Math.ceil(wide * width);
@@ -684,18 +691,15 @@ function pictures() {
     to.fillStyle = LIGHT.page;
     to.fillRect(0, 0, page.width, page.height);
     drawAll(to, { width, x: -left * width, y: (edge - from) * width }, LIGHT.ink, from, until);
-    return new Promise((done) => page.toBlob(done, "image/png"));
-  }));
+    return encoded(page, "image/png");
+  });
 }
-$("send").onclick = async () => {
-  if (active !== null) return;
-  const all = await pictures();
+async function sendPage() {
+  const all = pictures();
   if (!all) return say("This page is too long to be read in one go. Undo or erase some of it, send it, and go on in a new one.", true);
   if (!all.length) return say("The page is empty.");
   // One after the other in one request, so that a page arrives whole or not at all.
   const headers = all.length > 1 ? { "x-parts": all.map((part) => part.size).join() } : {};
-  $("send").disabled = true;
-  $("send").classList.add("busy");
   try {
     const answer = await fetch(`${location.pathname}?${id}`, { method: "POST", body: new Blob(all), headers, signal: AbortSignal.timeout(30000) });
     if (answer.ok) {
@@ -703,8 +707,14 @@ $("send").onclick = async () => {
       say("Sent. Check on the computer that it was read correctly. If you change this page and send it again, it replaces the first one.");
     } else say(answer.status === 404 ? LOST : `Not sent (${answer.status}).`, true);
   } catch { say(LOST, true); }
-  $("send").classList.remove("busy");
-  $("send").disabled = false;
+}
+$("send").onclick = async () => {
+  if (active !== null) return;
+  await busy($("send"));
+  try { await sendPage(); } finally {
+    $("send").classList.remove("busy");
+    $("send").disabled = false;
+  }
 };
 // The Android app shows this page too, and can scan the next code by itself.
 const APP = navigator.userAgent.includes("BreakItDown/");
@@ -885,9 +895,9 @@ note.oninput = () => {
 $("send-photo").onclick = async () => {
   const buttons = [$("send-photo"), $("again"), $("crop-open"), note];
   buttons.forEach((b) => (b.disabled = true));
-  $("send-photo").classList.add("busy");
+  await busy($("send-photo"));
   try {
-    const body = await new Promise((done) => shot.toBlob(done, "image/jpeg", 0.88));
+    const body = encoded(shot, "image/jpeg", 0.88);
     // Headers can't hold every letter, so it travels as base64.
     const words = btoa(String.fromCharCode(...new TextEncoder().encode(note.value.trim())));
     const answer = await fetch(`${location.pathname}?${crypto.randomUUID()}`, { method: "POST", body, headers: { "x-note": words }, signal: AbortSignal.timeout(30000) });
